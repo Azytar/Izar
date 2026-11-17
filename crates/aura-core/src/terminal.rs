@@ -684,8 +684,8 @@ impl Terminal {
         self.clear_selection();
         let old_width = self.tabs.len();
         self.tabs.resize(width, false);
-        for col in old_width..width {
-            self.tabs[col] = col != 0 && col % 8 == 0;
+        for (col, stop) in self.tabs.iter_mut().enumerate().skip(old_width) {
+            *stop = col != 0 && col % 8 == 0;
         }
         self.top_margin = 0;
         self.bottom_margin = height - 1;
