@@ -23,6 +23,8 @@ per commit.
 
 ### Performance
 
+- Cursor blink ticks redraw the window only when they change the visible cursor.
+
 - Surface rendering caches static background coverage by dirty row. Cursor
   blinks and small selection-only updates no longer classify every unchanged
   cell; the sparse/dense choice retains full-scan differential tests and a

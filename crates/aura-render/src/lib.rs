@@ -730,6 +730,13 @@ impl OffscreenRenderer {
     }
 }
 
+fn surface_cursor_visible(terminal: &Terminal, focused: bool, blink_on: bool) -> bool {
+    let modes = terminal.modes();
+    modes.cursor_visible
+        && terminal.viewport_offset() == 0
+        && (!focused || !modes.cursor_blink || blink_on)
+}
+
 impl Renderer {
     /// Creates the XCB surface and a Vulkan 1.3 swapchain for an existing X11 window.
     pub fn new(
@@ -907,6 +914,11 @@ impl Renderer {
         self.focused = focused;
     }
 
+    /// Whether this blink phase paints the cursor on the window surface.
+    pub fn cursor_visible(&self, terminal: &Terminal, blink_on: bool) -> bool {
+        surface_cursor_visible(terminal, self.focused, blink_on)
+    }
+
     /// The palette in use, so callers can report or round-trip it.
     pub const fn palette(&self) -> &Palette {
         &self.palette
@@ -1018,6 +1030,7 @@ impl Renderer {
                 self.uploaded_color_atlas = true;
             }
         }
+        let cursor_visible = self.cursor_visible(terminal, cursor_blink_on);
         let frame = &mut self.frames[frame_index];
         unsafe { self.device.reset_fences(&[frame.fence]) }
             .map_err(vk_error("reset frame fence"))?;
@@ -1068,11 +1081,7 @@ impl Renderer {
             offset_x: self.offset_x,
             offset_y: self.offset_y,
             cursor: (terminal.cursor().row * width + terminal.cursor().column) as u32,
-            cursor_visible: u32::from(
-                terminal.modes().cursor_visible
-                    && (!self.focused || !terminal.modes().cursor_blink || cursor_blink_on)
-                    && terminal.viewport_offset() == 0,
-            ),
+            cursor_visible: u32::from(cursor_visible),
             selection_start: terminal
                 .selection_cell_range()
                 .map_or(u32::MAX, |range| range.0),
@@ -2923,6 +2932,24 @@ pub(crate) fn rows_to_rebuild(height: usize, dirty: Vec<usize>, cache_invalid: b
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn surface_cursor_blinks_only_when_visible_and_focused() {
+        let mut term = Terminal::new(5, 2).unwrap();
+        let phases = |term: &Terminal, focused| {
+            [false, true].map(|phase| surface_cursor_visible(term, focused, phase))
+        };
+        assert_eq!(phases(&term, true), [false, true]);
+        assert_eq!(phases(&term, false), [true, true]);
+        term.process(b"\x1b[2 q");
+        assert_eq!(phases(&term, true), [true, true]);
+        term.process(b"\x1b[?25l");
+        assert_eq!(phases(&term, false), [false, false]);
+        term.process(b"\x1b[?25h\x1b[1 q\r\n\r\n");
+        term.page_up();
+        assert!(term.viewport_offset() > 0);
+        assert_eq!(phases(&term, true), [false, false]);
+    }
 
     #[test]
     fn cached_background_coverage_matches_full_scan_after_row_updates() {

@@ -516,9 +516,9 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
                                     // blinking. Otherwise let the child's output
                                     // request the frame, without queuing a stale
                                     // cursor repaint ahead of its response.
-                                    invalidated |= (!cursor_blink_on
-                                        && terminal.modes().cursor_visible
-                                        && terminal.modes().cursor_blink)
+                                    invalidated |= (!renderer
+                                        .cursor_visible(&terminal, cursor_blink_on)
+                                        && renderer.cursor_visible(&terminal, true))
                                         || terminal.selection().is_some()
                                         || terminal.viewport_offset() != 0;
                                     terminal.clear_selection();
@@ -841,10 +841,9 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
                     } else {
                         !cursor_blink_on
                     };
-                    // A hidden or steady cursor needs no blink repaints.
                     if old != cursor_blink_on
-                        && terminal.modes().cursor_visible
-                        && terminal.modes().cursor_blink
+                        && renderer.cursor_visible(&terminal, old)
+                            != renderer.cursor_visible(&terminal, cursor_blink_on)
                     {
                         invalidated = true;
                     }
