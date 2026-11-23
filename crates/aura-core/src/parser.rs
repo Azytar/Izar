@@ -403,7 +403,19 @@ impl Parser {
 
     fn begin_csi(&mut self) {
         self.state = State::CsiEntry;
-        self.csi = Csi::default();
+        self.reset_csi();
+    }
+
+    fn reset_csi(&mut self) {
+        let count = usize::from(self.csi.param_count);
+        self.csi.params[..count].fill(0);
+        self.csi.present[..count].fill(false);
+        self.csi.subparams[..count].fill(false);
+        self.csi.private = None;
+        self.csi.intermediates = [0; 2];
+        self.csi.intermediate_len = 0;
+        self.csi.param_count = 0;
+        self.csi.final_byte = 0;
         self.csi_bytes = 0;
     }
 
@@ -592,8 +604,7 @@ impl Parser {
         self.state = State::Ground;
         self.escape_intermediates = [0; 2];
         self.escape_intermediate_len = 0;
-        self.csi = Csi::default();
-        self.csi_bytes = 0;
+        self.reset_csi();
         self.string.clear();
         self.string_overflow = false;
         self.is_dcs = false;

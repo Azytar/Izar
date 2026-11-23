@@ -836,7 +836,12 @@ impl Terminal {
 
     fn csi(&mut self, csi: crate::Csi, replies: &mut Vec<u8>) {
         // Colon syntax belongs to SGR; it must not flatten into cursor or mode parameters.
-        if csi.subparams.iter().any(|sub| *sub) && (csi.final_byte != b'm' || csi.private.is_some())
+        if csi
+            .subparams
+            .iter()
+            .take(usize::from(csi.param_count))
+            .any(|sub| *sub)
+            && (csi.final_byte != b'm' || csi.private.is_some())
         {
             return;
         }
@@ -1518,8 +1523,14 @@ impl Terminal {
             6 => (CursorStyle::Bar, false),
             _ => return,
         };
-        self.modes.cursor_style = shape;
-        self.modes.cursor_blink = blink;
+        if self.modes.cursor_style != shape || self.modes.cursor_blink != blink {
+            self.modes.cursor_style = shape;
+            self.modes.cursor_blink = blink;
+            if self.modes.cursor_visible {
+                let row = self.cursor().row;
+                self.active_grid_mut().mark_row_dirty(row);
+            }
+        }
     }
 
     fn set_dec_modes(&mut self, csi: &crate::Csi, enabled: bool) {
@@ -1742,19 +1753,31 @@ impl Terminal {
     }
 
     fn scroll_up(&mut self, top: usize, bottom: usize, count: usize) {
+        let blank = Cell::new(
+            0,
+            self.rendition.fg,
+            self.rendition.bg,
+            CellFlags::default(),
+        );
         let full_screen = top == 0 && bottom + 1 == self.active_grid().height();
         if full_screen && !self.is_alternate_screen() {
-            self.active_grid_mut().scroll_up_recording(count);
+            self.active_grid_mut()
+                .scroll_up_recording_with_blank(count, blank);
         } else {
-            self.active_grid_mut().scroll_up(top, bottom, count);
+            self.active_grid_mut()
+                .scroll_up_with_blank(top, bottom, count, blank);
         }
-        let amount = count.min(bottom - top + 1);
-        self.erase_rows(bottom + 1 - amount..bottom + 1);
     }
 
     fn scroll_down(&mut self, top: usize, bottom: usize, count: usize) {
-        self.active_grid_mut().scroll_down(top, bottom, count);
-        self.erase_rows(top..top + count.min(bottom - top + 1));
+        let blank = Cell::new(
+            0,
+            self.rendition.fg,
+            self.rendition.bg,
+            CellFlags::default(),
+        );
+        self.active_grid_mut()
+            .scroll_down_with_blank(top, bottom, count, blank);
     }
 
     fn update_mouse_tracking(&mut self) {
@@ -1832,6 +1855,32 @@ mod tests {
         } else {
             terminal.dispatch(event, replies);
         }
+    }
+
+    #[test]
+    fn pty_damage_survives_controls_until_the_renderer_consumes_it() {
+        let mut term = Terminal::new(8, 3).unwrap();
+        term.take_dirty_rows();
+        term.process(b"\x1b[31");
+        term.process(b"m\x1b]2;new title\x07\x1b[?2004h");
+        assert_eq!(term.title(), "new title");
+        assert!(term.modes().bracketed_paste);
+        assert_eq!(term.process(b"\x1b[6n"), b"\x1b[1;1R");
+        assert!(!term.active_grid().has_dirty_rows());
+
+        term.process(b"x\x1b[0m");
+        assert!(term.active_grid().has_dirty_rows());
+        assert_eq!(term.take_dirty_rows(), [0]);
+        term.process(b"\x1b[5 q");
+        assert_eq!(term.take_dirty_rows(), [0]);
+        term.process(b"\x1b[5 q");
+        assert!(!term.active_grid().has_dirty_rows());
+        term.process(b"\x1b[?25l");
+        assert_eq!(term.take_dirty_rows(), [0]);
+        term.process(b"\x1b[?1049h");
+        assert_eq!(term.take_dirty_rows(), [0, 1, 2]);
+        term.process(b"\x1b[?1049l");
+        assert_eq!(term.take_dirty_rows(), [0, 1, 2]);
     }
 
     #[test]

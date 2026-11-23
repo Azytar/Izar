@@ -388,9 +388,11 @@ impl Grid {
             .saturating_add_signed(rows)
             .min(self.height - 1);
         self.row_mut(old_row).expect("stored cursor row").dirty = true;
-        self.row_mut(self.cursor.row)
-            .expect("clamped cursor row")
-            .dirty = true;
+        if self.cursor.row != old_row {
+            self.row_mut(self.cursor.row)
+                .expect("clamped cursor row")
+                .dirty = true;
+        }
     }
 
     /// Maps a visible row to its physical row in the circular allocation.
@@ -514,6 +516,14 @@ impl Grid {
 
     /// Records rows displaced by full-screen output scroll before recycling them.
     pub fn scroll_up_recording(&mut self, count: usize) -> bool {
+        self.scroll_up_recording_inner(count, Cell::EMPTY)
+    }
+
+    pub(crate) fn scroll_up_recording_with_blank(&mut self, count: usize, blank: Cell) -> bool {
+        self.scroll_up_recording_inner(count, blank)
+    }
+
+    fn scroll_up_recording_inner(&mut self, count: usize, blank: Cell) -> bool {
         let amount = count.min(self.height);
         if amount == 0 {
             return true;
@@ -539,7 +549,7 @@ impl Grid {
         if self.viewport_offset != 0 {
             self.viewport_offset = (self.viewport_offset + amount).min(self.scrollback.len());
         }
-        self.scroll_up(0, self.height - 1, amount)
+        self.scroll(0, self.height - 1, amount, true, blank)
     }
 
     pub fn cell(&self, row: usize, column: usize) -> Option<Cell> {
@@ -802,31 +812,35 @@ impl Grid {
         underline: Option<u32>,
     ) -> Option<TextWrite> {
         debug_assert!(row < self.height && start < self.width);
+        let mut batch = [char::default(); 64];
+        let mut count = 0;
         let mut end = start;
-        let mut written = None;
+        let mut bytes = 0;
+        let mut last_column = start;
         for (offset, ch) in text.char_indices() {
             let Some(width) = plain_text_width(ch) else {
                 break;
             };
-            if width > self.width - end {
+            if width > self.width - end || count == batch.len() {
                 break;
             }
-            written = Some(TextWrite {
-                bytes: offset + ch.len_utf8(),
-                end_column: end + width,
-                last_column: end,
-                last_char: ch,
-            });
+            last_column = end;
             end += width;
+            bytes = offset + ch.len_utf8();
+            batch[count] = ch;
+            count += 1;
         }
-        let written = written?;
+        if count == 0 {
+            return None;
+        }
+        let last_char = batch[count - 1];
         let target = self.row_mut(row).expect("validated row");
         target.clear_wide_edges(start, end);
         target.graphemes.clear_range(start..end);
         target.hyperlinks.fill_range(start..end, link);
         target.underline_colors.fill_range(start..end, underline);
         let mut column = start;
-        for ch in text[..written.bytes].chars() {
+        for &ch in &batch[..count] {
             let mut leading = Cell {
                 content: ch as u32,
                 ..cell
@@ -843,7 +857,12 @@ impl Grid {
             column += if ch.is_ascii() { 1 } else { 2 };
         }
         target.dirty = true;
-        Some(written)
+        Some(TextWrite {
+            bytes,
+            end_column: end,
+            last_column,
+            last_char,
+        })
     }
 
     // Keep cluster byte-offset work out of ordinary ASCII/Han row writes.
@@ -1094,15 +1113,35 @@ impl Grid {
 
     /// Scrolls an inclusive row region upward, replacing exposed rows with blanks.
     pub fn scroll_up(&mut self, top: usize, bottom: usize, count: usize) -> bool {
-        self.scroll(top, bottom, count, true)
+        self.scroll(top, bottom, count, true, Cell::EMPTY)
     }
 
     /// Scrolls an inclusive row region downward, replacing exposed rows with blanks.
     pub fn scroll_down(&mut self, top: usize, bottom: usize, count: usize) -> bool {
-        self.scroll(top, bottom, count, false)
+        self.scroll(top, bottom, count, false, Cell::EMPTY)
     }
 
-    fn scroll(&mut self, top: usize, bottom: usize, count: usize, up: bool) -> bool {
+    pub(crate) fn scroll_up_with_blank(
+        &mut self,
+        top: usize,
+        bottom: usize,
+        count: usize,
+        blank: Cell,
+    ) -> bool {
+        self.scroll(top, bottom, count, true, blank)
+    }
+
+    pub(crate) fn scroll_down_with_blank(
+        &mut self,
+        top: usize,
+        bottom: usize,
+        count: usize,
+        blank: Cell,
+    ) -> bool {
+        self.scroll(top, bottom, count, false, blank)
+    }
+
+    fn scroll(&mut self, top: usize, bottom: usize, count: usize, up: bool, blank: Cell) -> bool {
         if top > bottom || bottom >= self.height || count == 0 {
             return top <= bottom && bottom < self.height;
         }
@@ -1114,12 +1153,12 @@ impl Grid {
             if up {
                 self.base_row = (self.base_row + shift) % self.height;
                 for row in bottom + 1 - amount..=bottom {
-                    self.reset_row(row);
+                    self.reset_row_with_blank(row, blank);
                 }
             } else {
                 self.base_row = (self.base_row + self.height - shift) % self.height;
                 for row in top..top + amount {
-                    self.reset_row(row);
+                    self.reset_row_with_blank(row, blank);
                 }
                 if top + amount <= bottom {
                     self.row_mut(top + amount).expect("valid region").wrapped = false;
@@ -1127,7 +1166,7 @@ impl Grid {
             }
             if amount == region_height {
                 for logical in 0..self.height {
-                    self.reset_row(logical);
+                    self.reset_row_with_blank(logical, blank);
                 }
             }
             for logical in top..=bottom {
@@ -1135,21 +1174,28 @@ impl Grid {
             }
             return true;
         }
-        for _ in 0..amount {
-            if up {
-                for row in top..bottom {
-                    let a = self.physical_row(row).expect("valid region row");
-                    let b = self.physical_row(row + 1).expect("valid region row");
-                    self.rows.swap(a, b);
-                }
-                self.reset_row(bottom);
-            } else {
-                for row in (top + 1..=bottom).rev() {
-                    let a = self.physical_row(row).expect("valid region row");
-                    let b = self.physical_row(row - 1).expect("valid region row");
-                    self.rows.swap(a, b);
-                }
-                self.reset_row(top);
+        let region_start = self.physical_row(top).expect("valid region row");
+        if up {
+            rotate_physical_rows(
+                &mut self.rows,
+                region_start,
+                region_height,
+                self.height,
+                amount,
+            );
+            for row in bottom + 1 - amount..=bottom {
+                self.reset_row_with_blank(row, blank);
+            }
+        } else {
+            rotate_physical_rows(
+                &mut self.rows,
+                region_start,
+                region_height,
+                self.height,
+                region_height - amount,
+            );
+            for row in top..top + amount {
+                self.reset_row_with_blank(row, blank);
             }
         }
         self.row_mut(top).expect("valid region").wrapped = false;
@@ -1163,8 +1209,16 @@ impl Grid {
     }
 
     fn reset_row(&mut self, logical_row: usize) {
+        self.reset_row_with_blank(logical_row, Cell::EMPTY);
+    }
+
+    fn reset_row_with_blank(&mut self, logical_row: usize, blank: Cell) {
         let row = self.row_mut(logical_row).expect("valid row");
-        row.cells.fill(Cell::EMPTY);
+        row.cells.fill(Cell {
+            content: 0,
+            flags: 0,
+            ..blank
+        });
         row.graphemes.clear();
         row.hyperlinks.clear();
         row.underline_colors.clear();
@@ -1622,6 +1676,11 @@ impl Grid {
         self.row(row).map(Row::is_dirty)
     }
 
+    /// Checks for pending row uploads without consuming them.
+    pub fn has_dirty_rows(&self) -> bool {
+        self.rows.iter().any(Row::is_dirty)
+    }
+
     pub fn mark_all_dirty(&mut self) {
         for row in &mut self.rows {
             row.dirty = true;
@@ -1658,6 +1717,32 @@ fn validate_dimensions(width: usize, height: usize) -> Result<(), GridError> {
         return Err(GridError::DimensionsTooLarge);
     }
     Ok(())
+}
+
+fn reverse_physical_rows(
+    rows: &mut [Row],
+    start: usize,
+    len: usize,
+    height: usize,
+    from: usize,
+    to: usize,
+) {
+    debug_assert!(from <= to && to <= len);
+    for offset in 0..(to - from) / 2 {
+        let a = (start + from + offset) % height;
+        let b = (start + to - 1 - offset) % height;
+        rows.swap(a, b);
+    }
+}
+
+fn rotate_physical_rows(rows: &mut [Row], start: usize, len: usize, height: usize, left: usize) {
+    let left = left % len;
+    if left == 0 {
+        return;
+    }
+    reverse_physical_rows(rows, start, len, height, 0, left);
+    reverse_physical_rows(rows, start, len, height, left, len);
+    reverse_physical_rows(rows, start, len, height, 0, len);
 }
 
 fn repair_wide_pairs(cells: &mut [Cell]) {
