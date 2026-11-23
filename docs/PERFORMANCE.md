@@ -94,6 +94,15 @@ whole-frame speedups nor evidence of latency improvements on real hardware.
 Dense-output and selection-heavy cases must be checked separately, ideally on
 the same physical GPU with the existing native benchmark harness.
 
+Glyph atlas uploads reuse one staging buffer, command buffer and fence per
+renderer, waiting on that fence instead of idling the whole queue. Glyph
+metadata uploads copy only the changed index range. Scrolled rows are blanked
+once with the current rendition, partial scroll regions rotate physical rows,
+and printable spans are decoded once. Font lookup keeps a face-independent
+scalar index and a bounded cluster memo, so cache hits avoid face resolution
+and owned-key allocation. The event loop caches X11 title atoms and host
+properties and takes one clock snapshot per pass.
+
 The `AURA_PERF` `parse` interval covers `Terminal::process`; refreshing host
 query properties once before the bounded PTY drain is outside that interval.
 Older builds refreshed those properties inside each read's parse interval, so
@@ -202,10 +211,10 @@ rasterization.
 The measurements that matter most for a terminal are not in the table because
 they need a live display and a stable comparison harness:
 
-- **Idle CPU.** AURA renders only when something changes: PTY output, window
-  resize, Expose, OSC title change, or a cursor blink. The blob timer drives
-  blinking, so a steady cursor with no output produces no frames at all. Verify
-  with `top` on an idle window, not by reading this file.
+- **Idle CPU.** PTY output schedules a frame when it dirties the active grid.
+  Cursor ticks schedule frames when the cursor changes visibility. Updating
+  the X11 window title alone leaves the GPU idle. Window resizes and Expose
+  events still request a repaint.
 - **Input-to-present latency.** Not instrumented. Adding a timestamp at key
   press and comparing it against the presentation timestamp per frame would let
   you measure the p50/p95/p99 the specification asks for; that work is not

@@ -133,10 +133,10 @@ One `epoll` with three sources:
 | 2 | PTY master | read to exhaustion, feed the terminal, write any replies back |
 | 3 | `timerfd`, 500 ms | cursor blink phase change |
 
-A frame is produced only when something is marked invalid: PTY output, a
-resize, an Expose, a title change, selection changes, a font-size change, or a
-cursor blink transition. Without one of those, the loop blocks in `epoll_wait`
-and the GPU stays idle.
+PTY reads schedule a frame when the active grid has pending damage. A title
+change updates the X11 window properties independently. Resizing, Expose,
+selection and font changes, and visible cursor blink transitions also request
+a frame.
 
 The window is mapped only after the PTY, terminal, renderer, and first frame
 exist, so the window can never accept a keystroke it has no child to deliver.

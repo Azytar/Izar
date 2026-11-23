@@ -23,7 +23,20 @@ per commit.
 
 ### Performance
 
+- PTY control sequences that only change future text attributes, update the
+  window title or query the terminal no longer schedule a GPU frame.
 - Cursor blink ticks redraw the window only when they change the visible cursor.
+
+- Glyph atlas uploads reuse one staging buffer, command buffer and fence per
+  renderer and wait on that fence instead of idling the whole queue. Glyph
+  metadata uploads copy only the changed index range.
+- Scrolled rows are blanked once with the current rendition, partial scroll
+  regions rotate physical rows instead of swapping them one at a time, and
+  printable spans are decoded and written in one pass.
+- Glyph lookup avoids face resolution after a direct-map collision and reuses
+  clustered glyphs from a bounded memo without rebuilding owned keys.
+- The event loop caches X11 title atoms and host properties, takes one clock
+  snapshot per pass, and computes mouse mode and cell metrics once per event.
 
 - Surface rendering caches static background coverage by dirty row. Cursor
   blinks and small selection-only updates no longer classify every unchanged
