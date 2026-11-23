@@ -67,6 +67,14 @@ per commit.
 
 ### Fixed
 
+- Dense background shading uses integer cell indices, and curly, dotted and
+  dashed underlines use integer pixel phases. Float division and `mod` could
+  round across a cell boundary on some drivers, painting the neighbouring cell
+  or dropping an underline row. A dense/sparse differential test covers odd
+  cell extents on both software and hardware Vulkan devices.
+- Font-dependent tests now verify their fixtures and skip explicitly when a
+  required style face or color emoji font is absent, instead of panicking or
+  asserting on an unrelated fallback font.
 - Copying a selection larger than 64 KiB no longer silently leaves the previous
   X11 clipboard value intact. Ordinary CLIPBOARD and PRIMARY selections use
   ICCCM `INCR` transfers in bounded chunks when needed, with independent
