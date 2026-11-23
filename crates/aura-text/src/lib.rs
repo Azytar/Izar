@@ -122,6 +122,14 @@ enum GlyphIdentity {
 
 const SCALAR_CACHE_ENTRIES: usize = 128;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+struct ScalarKey {
+    ch: char,
+    bold: bool,
+    italic: bool,
+}
+const TEXT_MEMO_ENTRIES: usize = 16;
+
 #[derive(Clone, Copy)]
 struct ScalarGlyph {
     ch: char,
@@ -169,9 +177,12 @@ pub struct Font {
     color_shelf_y: u32,
     color_shelf_height: u32,
     glyphs: HashMap<GlyphKey, (u32, GlyphInfo)>,
-    // One repeated cluster can be looked up without allocating an owned key.
-    // Face, size and atlas changes invalidate this together with `glyphs`.
-    last_text: Option<(GlyphKey, u32, GlyphInfo)>,
+    // Bounded cluster memos avoid rebuilding owned keys on cache hits.
+    // Face, size and atlas changes invalidate these together with `glyphs`.
+    text_memo: [Option<(GlyphKey, u32, GlyphInfo)>; TEXT_MEMO_ENTRIES],
+    text_memo_next: usize,
+    // Face-independent fallback for `scalar_glyphs` collisions; cleared with the atlas.
+    scalar_lookup: HashMap<ScalarKey, (u32, GlyphInfo)>,
     // Bounded front cache skips face/charmap resolution on repeated scalars.
     // All face, style and size changes clear it with the atlas.
     scalar_glyphs: [Option<ScalarGlyph>; SCALAR_CACHE_ENTRIES],
@@ -238,7 +249,9 @@ impl Font {
             color_shelf_y: 1,
             color_shelf_height: 0,
             glyphs: HashMap::new(),
-            last_text: None,
+            text_memo: std::array::from_fn(|_| None),
+            text_memo_next: 0,
+            scalar_lookup: HashMap::new(),
             scalar_glyphs: [None; SCALAR_CACHE_ENTRIES],
             context: ScaleContext::new(),
         })
@@ -272,7 +285,9 @@ impl Font {
         self.atlas.fill(0);
         self.color_atlas.fill(0);
         self.glyphs.clear();
-        self.last_text = None;
+        self.text_memo.fill(None);
+        self.text_memo_next = 0;
+        self.scalar_lookup.clear();
         self.scalar_glyphs.fill(None);
         self.shelf_x = 1;
         self.shelf_y = 1;
@@ -393,7 +408,19 @@ impl Font {
         {
             return Ok((cached.index, cached.info, None));
         }
+        let scalar_key = ScalarKey { ch, bold, italic };
+        if let Some((index, info)) = self.scalar_lookup.get(&scalar_key).copied() {
+            self.scalar_glyphs[slot] = Some(ScalarGlyph {
+                ch,
+                bold,
+                italic,
+                index,
+                info,
+            });
+            return Ok((index, info, None));
+        }
         let (index, info, upload) = self.lookup_or_rasterize_glyph(ch, bold, italic)?;
+        self.scalar_lookup.insert(scalar_key, (index, info));
         self.scalar_glyphs[slot] = Some(ScalarGlyph {
             ch,
             bold,
@@ -649,22 +676,41 @@ impl Font {
         if text.chars().count() == 1 && pre_context.is_empty() && post_context.is_empty() {
             return self.glyph(text.chars().next().expect("nonempty text"), bold, italic);
         }
-        if let Some((key, index, info)) = &self.last_text
-            && key.size_bits == self.size.to_bits()
-            && key.bold == bold
-            && key.italic == italic
-            && let GlyphIdentity::Text {
-                grapheme,
-                pre_context: pre,
-                post_context: post,
-            } = &key.identity
-            && grapheme == text
-            && pre == pre_context
-            && post == post_context
+        if let Some((index, info)) =
+            self.text_memo
+                .iter()
+                .flatten()
+                .find_map(|(key, index, info)| {
+                    if key.size_bits == self.size.to_bits()
+                        && key.bold == bold
+                        && key.italic == italic
+                        && let GlyphIdentity::Text {
+                            grapheme,
+                            pre_context: pre,
+                            post_context: post,
+                        } = &key.identity
+                        && grapheme == text
+                        && pre == pre_context
+                        && post == post_context
+                    {
+                        Some((*index, *info))
+                    } else {
+                        None
+                    }
+                })
         {
-            return Ok((*index, *info, None));
+            return Ok((index, info, None));
         }
-        self.lookup_or_rasterize_text(text, pre_context, post_context, bold, italic)
+        let (key, index, info, upload) =
+            self.lookup_or_rasterize_text(text, pre_context, post_context, bold, italic)?;
+        self.remember_text(key, index, info);
+        Ok((index, info, upload))
+    }
+
+    fn remember_text(&mut self, key: GlyphKey, index: u32, info: GlyphInfo) {
+        let slot = self.text_memo_next;
+        self.text_memo[slot] = Some((key, index, info));
+        self.text_memo_next = (slot + 1) % TEXT_MEMO_ENTRIES;
     }
 
     fn lookup_or_rasterize_text(
@@ -674,7 +720,7 @@ impl Font {
         post_context: &str,
         bold: bool,
         italic: bool,
-    ) -> Result<(u32, GlyphInfo, Option<GlyphUpload>), String> {
+    ) -> Result<(GlyphKey, u32, GlyphInfo, Option<GlyphUpload>), String> {
         let face_id = self.resolve_text_face(text, bold, italic);
         let font_face = self.face(face_id).ok_or("invalid loaded font")?;
         let synthetic_bold = bold && font_face.attributes().weight().0 < 600;
@@ -691,8 +737,7 @@ impl Font {
             italic,
         };
         if let Some((index, info)) = self.glyphs.get(&key).copied() {
-            self.last_text = Some((key, index, info));
-            return Ok((index, info, None));
+            return Ok((key, index, info, None));
         }
         if self.glyphs.len() >= MAX_GLYPHS {
             return Err(CACHE_FULL.into());
@@ -818,8 +863,8 @@ impl Font {
                 advance,
                 color: false,
             };
-            self.glyphs.insert(key, (index, info));
-            return Ok((index, info, None));
+            self.glyphs.insert(key.clone(), (index, info));
+            return Ok((key, index, info, None));
         };
         let width = u32::try_from(right - left).map_err(|_| "shaped glyph width overflow")?;
         let height = u32::try_from(bottom - top).map_err(|_| "shaped glyph height overflow")?;
@@ -860,8 +905,9 @@ impl Font {
             advance,
             color,
         };
-        self.glyphs.insert(key, (index, info));
+        self.glyphs.insert(key.clone(), (index, info));
         Ok((
+            key,
             index,
             info,
             Some(GlyphUpload {
@@ -1166,6 +1212,7 @@ mod tests {
             for ch in ['A', 'a', 'á', 'a', '界', '↵', '🙂', ' ', '\u{fe0f}', 'A'] {
                 for (bold, italic) in [(false, false), (true, false), (false, true), (true, true)] {
                     for _ in 0..3 {
+                        reference.scalar_lookup.clear();
                         reference.scalar_glyphs.fill(None);
                         assert_eq!(
                             cached.glyph(ch, bold, italic),
@@ -1214,7 +1261,8 @@ mod tests {
                 ("e\u{301}", "", "", false, false),
             ] {
                 for _ in 0..3 {
-                    reference.last_text = None;
+                    reference.text_memo.fill(None);
+                    reference.text_memo_next = 0;
                     assert_eq!(
                         cached.glyph_text_with_context(text, pre, post, bold, italic),
                         reference.glyph_text_with_context(text, pre, post, bold, italic),
