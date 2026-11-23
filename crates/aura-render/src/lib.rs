@@ -4,6 +4,7 @@
 
 use std::ffi::{CStr, CString};
 use std::mem::size_of;
+use std::ops::Range;
 use std::ptr;
 
 use ash::{Device, Entry, Instance, vk};
@@ -16,6 +17,8 @@ const FRAMES: usize = 2;
 const ATLAS_SIZE: u32 = 1024;
 const MAX_COLS: usize = MAX_GRID_COLUMNS;
 const MAX_ROWS: usize = MAX_GRID_ROWS;
+/// One full RGBA atlas plus headroom for 64 KiB of aligned incremental regions.
+const UPLOAD_STAGING_SIZE: u64 = ATLAS_SIZE as u64 * ATLAS_SIZE as u64 * 4 + 4 * 65536;
 
 // Glyph indices occupy at most 16 bits. A high-bit tag selects cell geometry
 // in the shader without allocating atlas pixels or changing terminal content.
@@ -116,6 +119,29 @@ struct Buffer {
     size: vk::DeviceSize,
 }
 
+/// Expands a dirty glyph range to include `[start, end)` without dropping
+/// earlier changes that have not reached the GPU yet.
+fn union_glyph_range(current: &mut Option<Range<usize>>, start: usize, end: usize) {
+    match current {
+        Some(range) => {
+            range.start = range.start.min(start);
+            range.end = range.end.max(end);
+        }
+        None => *current = Some(start..end),
+    }
+}
+
+/// Reusable host-visible staging and command resources for atlas uploads.
+struct AtlasUploader {
+    staging: Buffer,
+    command_pool: vk::CommandPool,
+    command: vk::CommandBuffer,
+    fence: vk::Fence,
+    // A failed submit leaves the fence unsignaled with no work to retire it.
+    // Waiting only while a submission is outstanding avoids a permanent hang.
+    pending: bool,
+}
+
 struct Frame {
     command_pool: vk::CommandPool,
     command: vk::CommandBuffer,
@@ -125,7 +151,7 @@ struct Frame {
     glyphs: Buffer,
     descriptors: vk::DescriptorSet,
     dirty_rows: Vec<bool>,
-    glyphs_dirty: bool,
+    glyphs_dirty: Option<Range<usize>>,
 }
 
 struct SwapchainState {
@@ -227,6 +253,7 @@ pub struct Renderer {
     color_atlas_sampler: vk::Sampler,
     frames: Vec<Frame>,
     frame_index: usize,
+    uploader: AtlasUploader,
     gpu_cells: Vec<GpuCell>,
     background_coverage: BackgroundCoverage,
     gpu_glyphs: Vec<GpuGlyph>,
@@ -235,7 +262,7 @@ pub struct Renderer {
     uploaded_atlas: bool,
     uploaded_color_atlas: bool,
     pending_glyph_uploads: Vec<GlyphUpload>,
-    glyphs_dirty: bool,
+    glyphs_dirty: Option<Range<usize>>,
     grid_size: Option<(usize, usize)>,
     offset_x: i32,
     offset_y: i32,
@@ -498,19 +525,18 @@ impl OffscreenRenderer {
                             continue;
                         }
                         let ch = char::from_u32(cell.content).unwrap_or('\u{fffd}');
-                        let (pre, post) = if Font::requires_contextual_shaping(ch) {
-                            terminal.viewport_shaping_context(row, column)
-                        } else {
-                            (String::new(), String::new())
-                        };
+                        let context = Font::requires_contextual_shaping(ch)
+                            .then(|| terminal.viewport_shaping_context(row, column));
+                        let context = context
+                            .as_ref()
+                            .map(|(pre, post)| (pre.as_str(), post.as_str()));
                         let bold = cell.flags().contains(CellFlags::BOLD);
                         let italic = cell.flags().contains(CellFlags::ITALIC);
                         let (glyph, info, upload) = rasterize_cell(
                             font,
                             ch,
                             terminal.viewport_stored_grapheme(row, column),
-                            &pre,
-                            &post,
+                            context,
                             bold,
                             italic,
                             replacement,
@@ -665,6 +691,8 @@ impl OffscreenRenderer {
             vk::BufferUsageFlags::TRANSFER_DST,
         )?;
         let selection_color = pack_rgb(self.palette.selection);
+        let selection = terminal.selection_cell_range();
+        let background_color = pack_rgb(self.palette.background);
         let mut push = PushGrid {
             cols: cols as u32,
             rows: rows as u32,
@@ -677,12 +705,8 @@ impl OffscreenRenderer {
             cursor_visible: u32::from(self.show_cursor && terminal.modes().cursor_visible),
             // The offscreen target must mirror the swapchain path, otherwise
             // selection behaviour would be untested rather than passed.
-            selection_start: terminal
-                .selection_cell_range()
-                .map_or(u32::MAX, |range| range.0),
-            selection_end: terminal
-                .selection_cell_range()
-                .map_or(u32::MAX, |range| range.1),
+            selection_start: selection.map_or(u32::MAX, |range| range.0),
+            selection_end: selection.map_or(u32::MAX, |range| range.1),
             cursor_style: if self.focused {
                 push_cursor_style(terminal.modes().cursor_style)
             } else {
@@ -692,10 +716,10 @@ impl OffscreenRenderer {
             padding_x: self.padding[0],
             padding_y: self.padding[1],
             cursor_color: self.cursor_color.unwrap_or(u32::MAX),
-            background_color: pack_rgb(self.palette.background),
+            background_color,
             background_dense: 0,
         };
-        let draw_background = background_mode(&cells, &push, pack_rgb(self.palette.background));
+        let draw_background = background_mode(&cells, &push, background_color);
         push.background_dense = u32::from(draw_background == Some(BackgroundMode::Dense));
         record_frame(
             &self.device,
@@ -709,7 +733,7 @@ impl OffscreenRenderer {
                 push,
                 instances: count as u32,
                 extent: self.extent,
-                background_color: pack_rgb(self.palette.background),
+                background_color,
                 draw_background,
                 final_layout: vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
                 readback: Some(readback.handle),
@@ -725,7 +749,7 @@ impl OffscreenRenderer {
             .map_err(vk_error("wait for offscreen readback"))?;
         let byte_count = (self.extent.width * self.extent.height * 4) as usize;
         let pixels = unsafe { std::slice::from_raw_parts(readback.mapped, byte_count) }.to_vec();
-        destroy_buffer(&self.device, readback);
+        destroy_buffer(&self.device, &readback);
         Ok(pixels)
     }
 }
@@ -844,6 +868,7 @@ impl Renderer {
             color_sampler: color_atlas_sampler,
         })?;
         let present_ready = create_present_semaphores(&device, swap.images.len())?;
+        let uploader = create_atlas_uploader(&instance, &device, physical, queue_family)?;
         Ok(Self {
             _entry: entry,
             instance,
@@ -875,6 +900,7 @@ impl Renderer {
             color_atlas_sampler,
             frames,
             frame_index: 0,
+            uploader,
             gpu_cells: Vec::new(),
             background_coverage: BackgroundCoverage::default(),
             gpu_glyphs: vec![GpuGlyph::zeroed()],
@@ -883,7 +909,7 @@ impl Renderer {
             uploaded_atlas: false,
             uploaded_color_atlas: false,
             pending_glyph_uploads: Vec::new(),
-            glyphs_dirty: false,
+            glyphs_dirty: None,
             grid_size: None,
             offset_x: 0,
             offset_y: 0,
@@ -986,11 +1012,10 @@ impl Renderer {
             Err(error) => return Err(format!("acquire swapchain image: {error:?}")),
         };
         let started = measure.then(std::time::Instant::now);
-        if self.glyphs_dirty {
+        if let Some(range) = self.glyphs_dirty.take() {
             for frame in &mut self.frames {
-                frame.glyphs_dirty = true;
+                union_glyph_range(&mut frame.glyphs_dirty, range.start, range.end);
             }
-            self.glyphs_dirty = false;
         }
         if !self.uploaded_atlas {
             self.upload_atlas(
@@ -1046,48 +1071,41 @@ impl Renderer {
                 frame.dirty_rows[row] = false;
             }
         }
-        if frame.glyphs_dirty {
-            let glyph_bytes = bytemuck::cast_slice(&self.gpu_glyphs);
-            if glyph_bytes.len() as u64 > frame.glyphs.size {
+        if let Some(range) = frame.glyphs_dirty.take() {
+            if (range.end * size_of::<GpuGlyph>()) as u64 > frame.glyphs.size {
                 return Err("font glyph table exceeds allocated GPU buffer".into());
             }
+            let glyph_bytes = bytemuck::cast_slice(&self.gpu_glyphs[range.clone()]);
             // Glyph metadata only changes when the CPU atlas allocates a new glyph.
+            // A frame fence has retired this mapped SSBO before the CPU copies its
+            // changed entries, so only the reported range needs rewriting.
+            // SAFETY: the bounds check guarantees `range.start * size_of::<GpuGlyph>()`
+            // lies inside the mapped glyph buffer; `range` came from indices of
+            // `gpu_glyphs`, so the source slice is valid and non-overlapping.
+            let destination =
+                unsafe { frame.glyphs.mapped.add(range.start * size_of::<GpuGlyph>()) };
             unsafe {
-                ptr::copy_nonoverlapping(
-                    glyph_bytes.as_ptr(),
-                    frame.glyphs.mapped,
-                    glyph_bytes.len(),
-                )
+                ptr::copy_nonoverlapping(glyph_bytes.as_ptr(), destination, glyph_bytes.len())
             };
-            frame.glyphs_dirty = false;
         }
         timings.upload = started.map(|start| start.elapsed());
         let started = measure.then(std::time::Instant::now);
         let selection_color = pack_rgb(self.palette.selection);
+        let metrics = font.metrics();
+        let selection = terminal.selection_cell_range();
+        let background_color = pack_rgb(self.palette.background);
         let mut push = PushGrid {
             cols: width as u32,
             rows: height as u32,
-            cell_width: font
-                .metrics()
-                .width
-                .saturating_add_signed(self.spacing[0])
-                .max(1) as f32,
-            cell_height: font
-                .metrics()
-                .height
-                .saturating_add_signed(self.spacing[1])
-                .max(1) as f32,
-            ascent: font.metrics().ascent as f32,
+            cell_width: metrics.width.saturating_add_signed(self.spacing[0]).max(1) as f32,
+            cell_height: metrics.height.saturating_add_signed(self.spacing[1]).max(1) as f32,
+            ascent: metrics.ascent as f32,
             offset_x: self.offset_x,
             offset_y: self.offset_y,
             cursor: (terminal.cursor().row * width + terminal.cursor().column) as u32,
             cursor_visible: u32::from(cursor_visible),
-            selection_start: terminal
-                .selection_cell_range()
-                .map_or(u32::MAX, |range| range.0),
-            selection_end: terminal
-                .selection_cell_range()
-                .map_or(u32::MAX, |range| range.1),
+            selection_start: selection.map_or(u32::MAX, |range| range.0),
+            selection_end: selection.map_or(u32::MAX, |range| range.1),
             cursor_style: if self.focused {
                 push_cursor_style(terminal.modes().cursor_style)
             } else {
@@ -1097,14 +1115,12 @@ impl Renderer {
             padding_x: self.padding[0],
             padding_y: self.padding[1],
             cursor_color: self.cursor_color.unwrap_or(u32::MAX),
-            background_color: pack_rgb(self.palette.background),
+            background_color,
             background_dense: 0,
         };
-        let draw_background = self.background_coverage.mode(
-            &self.gpu_cells,
-            &push,
-            pack_rgb(self.palette.background),
-        );
+        let draw_background =
+            self.background_coverage
+                .mode(&self.gpu_cells, &push, background_color);
         push.background_dense = u32::from(draw_background == Some(BackgroundMode::Dense));
         record_frame(
             &self.device,
@@ -1118,7 +1134,7 @@ impl Renderer {
                 push,
                 instances: count as u32,
                 extent: self.extent,
-                background_color: pack_rgb(self.palette.background),
+                background_color,
                 draw_background,
                 final_layout: vk::ImageLayout::PRESENT_SRC_KHR,
                 readback: None,
@@ -1195,7 +1211,12 @@ impl Renderer {
         self.gpu_glyphs.push(GpuGlyph::zeroed());
         self.gpu_cells.clear();
         self.background_coverage.reset(0);
-        self.glyphs_dirty = true;
+        // The table was shortened to one zeroed entry; a stale per-frame range
+        // could index past its end, so overwrite every frame's range as well.
+        self.glyphs_dirty = Some(0..1);
+        for frame in &mut self.frames {
+            frame.glyphs_dirty = Some(0..1);
+        }
         self.grid_size = None;
     }
 
@@ -1325,6 +1346,7 @@ impl Renderer {
         height: usize,
         count: usize,
     ) -> Result<(), String> {
+        let background = pack_rgb(self.palette.background);
         for replacement in [false, true] {
             let result = (|| {
                 let mut grid_rebuilt = false;
@@ -1354,33 +1376,31 @@ impl Renderer {
                     for frame in &mut self.frames {
                         frame.dirty_rows[row] = true;
                     }
+                    let mut painted = 0;
                     for column in 0..width {
                         let cell = terminal.viewport_cell(row, column).unwrap_or(Cell::EMPTY);
                         let grapheme = terminal.viewport_stored_grapheme(row, column);
                         let ch = char::from_u32(cell.content).unwrap_or('\u{fffd}');
-                        let (pre_context, post_context) = if Font::requires_contextual_shaping(ch) {
-                            terminal.viewport_shaping_context(row, column)
-                        } else {
-                            (String::new(), String::new())
-                        };
-                        self.gpu_cells[row * width + column] = self.convert_cell(
-                            cell,
-                            grapheme,
-                            &pre_context,
-                            &post_context,
-                            font,
-                            replacement,
-                        )?;
+                        let context = Font::requires_contextual_shaping(ch)
+                            .then(|| terminal.viewport_shaping_context(row, column));
+                        let context = context
+                            .as_ref()
+                            .map(|(pre, post)| (pre.as_str(), post.as_str()));
+                        self.gpu_cells[row * width + column] =
+                            self.convert_cell(cell, grapheme, context, font, replacement)?;
                         self.gpu_cells[row * width + column].underline_color = terminal
                             .viewport_underline_color(row, column)
                             .map_or(u32::MAX, |value| color(&self.palette, value, true));
+                        // Count in the same pass that wrote the cell; a second
+                        // row scan would revisit every column for no new data.
+                        if static_background_painted(
+                            &self.gpu_cells[row * width + column],
+                            background,
+                        ) {
+                            painted += 1;
+                        }
                     }
-                    let start = row * width;
-                    self.background_coverage.update_row(
-                        row,
-                        &self.gpu_cells[start..start + width],
-                        pack_rgb(self.palette.background),
-                    );
+                    self.background_coverage.update_row(row, painted);
                 }
                 Ok(())
             })();
@@ -1400,11 +1420,11 @@ impl Renderer {
         &mut self,
         cell: Cell,
         grapheme: Option<&str>,
-        pre_context: &str,
-        post_context: &str,
+        context: Option<(&str, &str)>,
         font: &mut Font,
         replacement: bool,
     ) -> Result<GpuCell, String> {
+        let (pre_context, post_context) = context.unwrap_or(("", ""));
         if cell.content == 0 || cell.flags().contains(CellFlags::WIDE_SPACER) {
             return Ok(GpuCell {
                 glyph: u32::MAX,
@@ -1424,8 +1444,7 @@ impl Renderer {
             font,
             ch,
             grapheme,
-            pre_context,
-            post_context,
+            Some((pre_context, post_context)),
             bold,
             italic,
             replacement,
@@ -1457,10 +1476,15 @@ impl Renderer {
                 u32::from(info.color) as f32,
             ],
         };
-        if glyph as usize >= old_length || self.gpu_glyphs[glyph as usize] != metadata {
-            self.glyphs_dirty = true;
-        }
+        let changed = self.gpu_glyphs[glyph as usize] != metadata;
         self.gpu_glyphs[glyph as usize] = metadata;
+        if glyph as usize >= old_length {
+            // `resize` zero-filled new slots; the GPU still holds older bytes
+            // there, so the whole appended span must be uploaded.
+            union_glyph_range(&mut self.glyphs_dirty, old_length, self.gpu_glyphs.len());
+        } else if changed {
+            union_glyph_range(&mut self.glyphs_dirty, glyph as usize, glyph as usize + 1);
+        }
         Ok(GpuCell {
             glyph,
             fg: color(&self.palette, cell.fg, true),
@@ -1474,7 +1498,7 @@ impl Renderer {
     /// glyph regions. `color` selects RGBA8 validation for the color atlas;
     /// monochrome uploads use one byte per pixel.
     fn upload_atlas(
-        &self,
+        &mut self,
         image: vk::Image,
         initialized: bool,
         full_atlas: Option<&[u8]>,
@@ -1547,35 +1571,45 @@ impl Renderer {
                 );
             }
         }
-        let staging = create_buffer(
-            &self.instance,
-            &self.device,
-            self.physical,
-            vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT,
-            staging_data.len().max(1) as u64,
-            vk::BufferUsageFlags::TRANSFER_SRC,
-        )?;
-        if staging_data.len() as u64 > staging.size {
+        if staging_data.len() as u64 > self.uploader.staging.size {
             return Err("font atlas exceeds Vulkan image size".into());
         }
+        // A prior submission must retire before its staging bytes and command
+        // buffer are reused. `pending` is false until a submit succeeds, so a
+        // failed submit cannot leave an unsignaled fence to wait on forever.
+        // SAFETY: `fence` is a valid fence owned by this renderer and no other
+        // thread waits on it.
+        if self.uploader.pending {
+            unsafe {
+                self.device
+                    .wait_for_fences(&[self.uploader.fence], true, u64::MAX)
+            }
+            .map_err(vk_error("wait for atlas upload"))?;
+        }
+        let uploader = &mut self.uploader;
+        let device = &self.device;
+        // SAFETY: the fence wait above guarantees no in-flight transfer reads
+        // this staging memory, and the size check bounds the write to the map.
         unsafe {
-            ptr::copy_nonoverlapping(staging_data.as_ptr(), staging.mapped, staging_data.len())
+            ptr::copy_nonoverlapping(
+                staging_data.as_ptr(),
+                uploader.staging.mapped,
+                staging_data.len(),
+            )
         };
-        let pool_info = vk::CommandPoolCreateInfo::default()
-            .queue_family_index(self.queue_family)
-            .flags(vk::CommandPoolCreateFlags::TRANSIENT);
-        let pool = unsafe { self.device.create_command_pool(&pool_info, None) }
-            .map_err(vk_error("atlas upload command pool"))?;
-        let alloc = vk::CommandBufferAllocateInfo::default()
-            .command_pool(pool)
-            .level(vk::CommandBufferLevel::PRIMARY)
-            .command_buffer_count(1);
-        let command = unsafe { self.device.allocate_command_buffers(&alloc) }
-            .map_err(vk_error("atlas upload command buffer"))?[0];
-        let begin = vk::CommandBufferBeginInfo::default()
-            .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT);
-        unsafe { self.device.begin_command_buffer(command, &begin) }
-            .map_err(vk_error("begin atlas upload"))?;
+        // SAFETY: the fence wait retired the previous submission, so this
+        // command buffer is not pending and can be reset and re-recorded; its
+        // pool was created with RESET_COMMAND_BUFFER for exactly this reuse.
+        unsafe {
+            device.reset_command_buffer(uploader.command, vk::CommandBufferResetFlags::empty())
+        }
+        .map_err(vk_error("reset atlas upload command buffer"))?;
+        // SAFETY: the reset above returns the buffer to the initial state from
+        // which begin_command_buffer may be called.
+        unsafe {
+            device.begin_command_buffer(uploader.command, &vk::CommandBufferBeginInfo::default())
+        }
+        .map_err(vk_error("begin atlas upload"))?;
         let to_transfer = [vk::ImageMemoryBarrier2::default()
             .src_stage_mask(if initialized {
                 vk::PipelineStageFlags2::FRAGMENT_SHADER
@@ -1603,11 +1637,11 @@ impl Renderer {
                     .layer_count(1),
             )];
         let dep = vk::DependencyInfo::default().image_memory_barriers(&to_transfer);
-        unsafe { self.device.cmd_pipeline_barrier2(command, &dep) };
+        unsafe { device.cmd_pipeline_barrier2(uploader.command, &dep) };
         unsafe {
-            self.device.cmd_copy_buffer_to_image(
-                command,
-                staging.handle,
+            device.cmd_copy_buffer_to_image(
+                uploader.command,
+                uploader.staging.handle,
                 image,
                 vk::ImageLayout::TRANSFER_DST_OPTIMAL,
                 &regions,
@@ -1629,20 +1663,29 @@ impl Renderer {
             )];
         let dep = vk::DependencyInfo::default().image_memory_barriers(&to_sample);
         unsafe {
-            self.device.cmd_pipeline_barrier2(command, &dep);
-            self.device.end_command_buffer(command)
+            device.cmd_pipeline_barrier2(uploader.command, &dep);
+            device.end_command_buffer(uploader.command)
         }
         .map_err(vk_error("finish atlas upload"))?;
-        let cmds = [vk::CommandBufferSubmitInfo::default().command_buffer(command)];
+        // Reset immediately before submitting. A failed submit leaves the
+        // fence unsignaled; `pending` stays false so the next call skips its
+        // entry wait and resubmits instead of blocking forever.
+        unsafe { device.reset_fences(&[uploader.fence]) }
+            .map_err(vk_error("reset atlas upload fence"))?;
+        let cmds = [vk::CommandBufferSubmitInfo::default().command_buffer(uploader.command)];
         let submit = [vk::SubmitInfo2::default().command_buffer_infos(&cmds)];
-        unsafe {
-            self.device
-                .queue_submit2(self.queue, &submit, vk::Fence::null())
-                .and_then(|_| self.device.queue_wait_idle(self.queue))
+        // SAFETY: the command buffer was recorded for this queue family and its
+        // prior submission has retired; the fence serializes later uploads.
+        if let Err(error) = unsafe { device.queue_submit2(self.queue, &submit, uploader.fence) } {
+            return Err(vk_error("upload glyph atlas")(error));
         }
-        .map_err(vk_error("upload glyph atlas"))?;
-        unsafe { self.device.destroy_command_pool(pool, None) };
-        destroy_buffer(&self.device, staging);
+        uploader.pending = true;
+        // Waiting on the fence replaces a whole-queue idle and makes the
+        // staging bytes safe to overwrite on the next call.
+        // SAFETY: the fence is valid and the only waiter is this thread.
+        unsafe { device.wait_for_fences(&[uploader.fence], true, u64::MAX) }
+            .map_err(vk_error("wait for atlas upload"))?;
+        uploader.pending = false;
         Ok(())
     }
 }
@@ -1652,8 +1695,8 @@ impl Drop for OffscreenRenderer {
         unsafe {
             let _ = self.device.device_wait_idle();
             for frame in self.frames.drain(..) {
-                destroy_buffer(&self.device, frame.cells);
-                destroy_buffer(&self.device, frame.glyphs);
+                destroy_buffer(&self.device, &frame.cells);
+                destroy_buffer(&self.device, &frame.glyphs);
                 self.device.destroy_fence(frame.fence, None);
                 self.device.destroy_semaphore(frame.image_available, None);
                 self.device.destroy_command_pool(frame.command_pool, None);
@@ -1762,17 +1805,16 @@ fn create_offscreen_target(
     Ok((image, memory, view))
 }
 
-#[allow(clippy::too_many_arguments)]
 fn rasterize_cell(
     font: &mut Font,
     ch: char,
     grapheme: Option<&str>,
-    pre: &str,
-    post: &str,
+    context: Option<(&str, &str)>,
     bold: bool,
     italic: bool,
     replacement: bool,
 ) -> Result<(u32, GlyphInfo, Option<GlyphUpload>), String> {
+    let (pre, post) = context.unwrap_or(("", ""));
     let result = match grapheme {
         Some(text) => font.glyph_text_with_context(text, pre, post, bold, italic),
         None if !pre.is_empty() || !post.is_empty() => {
@@ -1973,7 +2015,7 @@ fn upload_atlas_regions(
     }
     .map_err(vk_error("submit atlas upload"))?;
     unsafe { device.destroy_command_pool(pool, None) };
-    destroy_buffer(device, staging);
+    destroy_buffer(device, &staging);
     Ok(())
 }
 
@@ -1981,9 +2023,15 @@ impl Drop for Renderer {
     fn drop(&mut self) {
         unsafe {
             let _ = self.device.device_wait_idle();
+            // The uploader is shared by every atlas upload; retire it before
+            // the device so no submission can still reference its resources.
+            destroy_buffer(&self.device, &self.uploader.staging);
+            self.device
+                .destroy_command_pool(self.uploader.command_pool, None);
+            self.device.destroy_fence(self.uploader.fence, None);
             for frame in self.frames.drain(..) {
-                destroy_buffer(&self.device, frame.cells);
-                destroy_buffer(&self.device, frame.glyphs);
+                destroy_buffer(&self.device, &frame.cells);
+                destroy_buffer(&self.device, &frame.glyphs);
                 self.device.destroy_fence(frame.fence, None);
                 self.device.destroy_semaphore(frame.image_available, None);
                 self.device.destroy_command_pool(frame.command_pool, None);
@@ -2450,7 +2498,7 @@ fn create_frames(setup: FrameSetup<'_>) -> Result<Vec<Frame>, String> {
             glyphs,
             descriptors: set,
             dirty_rows: vec![true; MAX_ROWS],
-            glyphs_dirty: true,
+            glyphs_dirty: Some(0..1),
         });
     }
     Ok(frames)
@@ -2595,12 +2643,74 @@ fn memory_type(
         })
         .ok_or_else(|| format!("no Vulkan memory type supports {flags:?}"))
 }
-fn destroy_buffer(device: &Device, buffer: Buffer) {
+fn destroy_buffer(device: &Device, buffer: &Buffer) {
     unsafe {
         device.unmap_memory(buffer.memory);
         device.destroy_buffer(buffer.handle, None);
         device.free_memory(buffer.memory, None);
     }
+}
+
+/// Allocates the long-lived staging buffer, individually resettable command
+/// buffer, and pre-signaled fence used by every `Renderer::upload_atlas` call.
+/// Each failure unwinds the resources created before it.
+fn create_atlas_uploader(
+    instance: &Instance,
+    device: &Device,
+    physical: vk::PhysicalDevice,
+    queue_family: u32,
+) -> Result<AtlasUploader, String> {
+    let staging = create_buffer(
+        instance,
+        device,
+        physical,
+        vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT,
+        UPLOAD_STAGING_SIZE,
+        vk::BufferUsageFlags::TRANSFER_SRC,
+    )?;
+    let pool_info = vk::CommandPoolCreateInfo::default()
+        .queue_family_index(queue_family)
+        .flags(vk::CommandPoolCreateFlags::RESET_COMMAND_BUFFER);
+    // SAFETY: `queue_family` is the graphics family used by this device's queue.
+    let command_pool = match unsafe { device.create_command_pool(&pool_info, None) } {
+        Ok(pool) => pool,
+        Err(error) => {
+            destroy_buffer(device, &staging);
+            return Err(vk_error("create atlas upload command pool")(error));
+        }
+    };
+    let alloc = vk::CommandBufferAllocateInfo::default()
+        .command_pool(command_pool)
+        .level(vk::CommandBufferLevel::PRIMARY)
+        .command_buffer_count(1);
+    // SAFETY: `command_pool` is live and permits individual command reuse.
+    let command = match unsafe { device.allocate_command_buffers(&alloc) } {
+        Ok(buffers) => buffers[0],
+        Err(error) => {
+            // SAFETY: no command buffer was allocated and no work is pending.
+            unsafe { device.destroy_command_pool(command_pool, None) };
+            destroy_buffer(device, &staging);
+            return Err(vk_error("allocate atlas upload command buffer")(error));
+        }
+    };
+    let fence_info = vk::FenceCreateInfo::default().flags(vk::FenceCreateFlags::SIGNALED);
+    // SAFETY: a fence has no queue or command-buffer dependencies at creation.
+    let fence = match unsafe { device.create_fence(&fence_info, None) } {
+        Ok(fence) => fence,
+        Err(error) => {
+            // SAFETY: the pool is live and has no pending submissions.
+            unsafe { device.destroy_command_pool(command_pool, None) };
+            destroy_buffer(device, &staging);
+            return Err(vk_error("create atlas upload fence")(error));
+        }
+    };
+    Ok(AtlasUploader {
+        staging,
+        command_pool,
+        command,
+        fence,
+        pending: false,
+    })
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -2624,11 +2734,7 @@ impl BackgroundCoverage {
         self.total = 0;
     }
 
-    fn update_row(&mut self, row: usize, cells: &[GpuCell], background: u32) {
-        let painted = cells
-            .iter()
-            .filter(|cell| static_background_painted(cell, background))
-            .count();
+    fn update_row(&mut self, row: usize, painted: usize) {
         self.total = self.total - self.row_counts[row] + painted;
         self.row_counts[row] = painted;
     }
@@ -2933,6 +3039,13 @@ pub(crate) fn rows_to_rebuild(height: usize, dirty: Vec<usize>, cache_invalid: b
 mod tests {
     use super::*;
 
+    fn painted_cells(cells: &[GpuCell], background: u32) -> usize {
+        cells
+            .iter()
+            .filter(|cell| static_background_painted(cell, background))
+            .count()
+    }
+
     #[test]
     fn surface_cursor_blinks_only_when_visible_and_focused() {
         let mut term = Terminal::new(5, 2).unwrap();
@@ -2988,7 +3101,10 @@ mod tests {
                     underline_color: u32::MAX,
                 });
                 for row in 0..HEIGHT {
-                    coverage.update_row(row, &cells[row * WIDTH..(row + 1) * WIDTH], BACKGROUND);
+                    coverage.update_row(
+                        row,
+                        painted_cells(&cells[row * WIDTH..(row + 1) * WIDTH], BACKGROUND),
+                    );
                 }
             }
             let row = random() as usize % HEIGHT;
@@ -3004,7 +3120,10 @@ mod tests {
                     _ => 0,
                 };
             }
-            coverage.update_row(row, &cells[row * WIDTH..(row + 1) * WIDTH], BACKGROUND);
+            coverage.update_row(
+                row,
+                painted_cells(&cells[row * WIDTH..(row + 1) * WIDTH], BACKGROUND),
+            );
 
             for selection_kind in 0..7 {
                 let mut push = PushGrid::zeroed();
@@ -3065,7 +3184,10 @@ mod tests {
             let mut coverage = BackgroundCoverage::default();
             coverage.reset(height);
             for row in 0..height {
-                coverage.update_row(row, &cells[row * width..(row + 1) * width], background);
+                coverage.update_row(
+                    row,
+                    painted_cells(&cells[row * width..(row + 1) * width], background),
+                );
             }
             let mut push = PushGrid::zeroed();
             push.selection_start = u32::MAX;
