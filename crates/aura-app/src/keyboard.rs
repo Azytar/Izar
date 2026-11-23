@@ -157,6 +157,13 @@ impl Keyboard {
         } else {
             self.bytes(sym, modifiers, modes)
         };
+        // Only the enhanced encodings need the physical base symbol. In the
+        // common case both are disabled, so skip the keymap lookups and the
+        // KeyEvent construction entirely. `legacy` is still computed above
+        // because translating it advances compose state.
+        if modes.keyboard_flags == 0 && modes.modify_other_keys == 0 {
+            return if kind == 3 { None } else { legacy };
+        }
         let code = keymap::Keycode::new(u32::from(detail));
         let map = self.state.get_keymap();
         let base = map
@@ -174,10 +181,9 @@ impl Keyboard {
             crate::enhanced_keys::encode(event, modes.keyboard_flags)
         } else if kind == 3 {
             None
-        } else if modes.modify_other_keys != 0 {
-            crate::enhanced_keys::modify_other(&event, modes.modify_other_keys).or(legacy)
         } else {
-            legacy
+            // Here keyboard_flags == 0 and modify_other_keys != 0.
+            crate::enhanced_keys::modify_other(&event, modes.modify_other_keys).or(legacy)
         }
     }
 

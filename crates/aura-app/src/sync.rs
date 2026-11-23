@@ -25,10 +25,10 @@ impl SyncGate {
             true
         }
     }
-    pub fn timeout_ms(&self) -> i32 {
+    pub fn timeout_ms(&self, now: Instant) -> i32 {
         self.deadline.map_or(-1, |deadline| {
             deadline
-                .saturating_duration_since(Instant::now())
+                .saturating_duration_since(now)
                 .as_nanos()
                 .div_ceil(1_000_000)
                 .min(i32::MAX as u128) as i32
@@ -51,6 +51,6 @@ mod tests {
         assert!(!gate.active());
         assert!(gate.update(true, now + Duration::from_millis(151)));
         assert!(!gate.update(false, now + Duration::from_millis(152)));
-        assert_eq!(gate.timeout_ms(), -1);
+        assert_eq!(gate.timeout_ms(now), -1);
     }
 }

@@ -155,7 +155,8 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
                     | EventMask::ENTER_WINDOW,
             ),
     )?;
-    set_title(&connection, window, &config.window.title)?;
+    let title_atoms = TitleAtoms::new(&connection)?;
+    set_title(&connection, window, &title_atoms, &config.window.title)?;
     set_window_properties(&connection, window, &geometry, &config.window.class)?;
     let mut clipboard = Clipboard::new(&connection, window, config.security.max_paste_bytes)?;
     connection.change_property32(
@@ -299,10 +300,15 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
     let mut pressed_keys = std::collections::HashMap::<u8, (u32, KeyButMask, bool)>::new();
     let mut last_mouse_report: Option<Vec<u8>> = None;
     let mut previous_title = terminal.title().to_owned();
+    let mut last_host_properties: Option<aura_core::HostProperties> = None;
     let mut events = [libc::epoll_event { events: 0, u64: 0 }; 16];
     let mut buffer = [0u8; 16 * 1024];
 
     while running {
+        // One clock snapshot and one metrics value per pass; window, font and
+        // config are fixed here and only change at the end of the pass.
+        let now = std::time::Instant::now();
+        let cell_metrics = configured_metrics(&font, &config);
         let mut pending_resize = None;
         // XKB/property replies can read X events into XCB while emptying the
         // socket. Drain that queue before sleeping on its file descriptor.
@@ -320,10 +326,7 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
                     epoll_owner.as_raw_fd(),
                     events.as_mut_ptr(),
                     events.len() as i32,
-                    match (
-                        sync_gate.timeout_ms(),
-                        frame_pacer.timeout_ms(std::time::Instant::now()),
-                    ) {
+                    match (sync_gate.timeout_ms(now), frame_pacer.timeout_ms(now)) {
                         (-1, timeout) | (timeout, -1) => timeout,
                         (sync, frame) => sync.min(frame),
                     },
@@ -533,8 +536,8 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
                             Event::ButtonPress(button) => {
                                 pointer_hidden = false;
                                 last_mouse_report = None;
-                                if mouse_modes(&terminal, button.state).mouse_tracking
-                                    == MouseTracking::Off
+                                let modes = mouse_modes(&terminal, button.state);
+                                if modes.mouse_tracking == MouseTracking::Off
                                     && matches!(button.detail, 4 | 5)
                                 {
                                     if button.detail == 4 {
@@ -543,8 +546,7 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
                                         terminal.scroll_view_down(config.mouse.scroll_lines);
                                     }
                                     invalidated = true;
-                                } else if mouse_modes(&terminal, button.state).mouse_tracking
-                                    == MouseTracking::Off
+                                } else if modes.mouse_tracking == MouseTracking::Off
                                     && button.detail == 2
                                 {
                                     // X11 convention: middle click pastes PRIMARY.
@@ -553,14 +555,13 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
                                         window,
                                         clipboard.primary_atom,
                                     )?;
-                                } else if mouse_modes(&terminal, button.state).mouse_tracking
-                                    == MouseTracking::Off
+                                } else if modes.mouse_tracking == MouseTracking::Off
                                     && button.detail == 1
                                 {
                                     let point = selection_point(
                                         button.event_x,
                                         button.event_y,
-                                        configured_metrics(&font, &config),
+                                        cell_metrics,
                                         &terminal,
                                         [config.window.padding_x, config.window.padding_y],
                                     );
@@ -593,7 +594,7 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
                                     }
                                     invalidated = true;
                                 } else if let Some(bytes) = mouse_report(
-                                    mouse_modes(&terminal, button.state),
+                                    modes,
                                     MouseEvent {
                                         button: button.detail,
                                         x: button.event_x,
@@ -602,7 +603,7 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
                                         released: false,
                                         motion: false,
                                     },
-                                    configured_metrics(&font, &config),
+                                    cell_metrics,
                                     [config.window.padding_x, config.window.padding_y],
                                     [
                                         terminal.active_grid().width(),
@@ -614,6 +615,7 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
                             }
                             Event::ButtonRelease(button) => {
                                 last_mouse_report = None;
+                                let modes = mouse_modes(&terminal, button.state);
                                 let local_release =
                                     button.detail == 1 && selection_anchor.is_some();
                                 // Only releasing the selecting button ends a drag.
@@ -625,10 +627,7 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
                                         set_autoscroll_timer(autoscroll_timer, false)?;
                                     }
                                 }
-                                if local_release
-                                    || mouse_modes(&terminal, button.state).mouse_tracking
-                                        == MouseTracking::Off
-                                {
+                                if local_release || modes.mouse_tracking == MouseTracking::Off {
                                     // Own the PRIMARY selection like any X11
                                     // client, so other applications can paste
                                     // the highlighted text with a middle click.
@@ -643,7 +642,7 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
                                         )?;
                                     }
                                 } else if let Some(bytes) = mouse_report(
-                                    mouse_modes(&terminal, button.state),
+                                    modes,
                                     MouseEvent {
                                         button: button.detail,
                                         x: button.event_x,
@@ -652,7 +651,7 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
                                         released: true,
                                         motion: false,
                                     },
-                                    configured_metrics(&font, &config),
+                                    cell_metrics,
                                     [config.window.padding_x, config.window.padding_y],
                                     [
                                         terminal.active_grid().width(),
@@ -664,18 +663,19 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
                             }
                             Event::MotionNotify(motion) => {
                                 pointer_hidden = false;
+                                let modes = mouse_modes(&terminal, motion.state);
                                 let local_drag = selection_anchor.is_some()
                                     && terminal.selection().is_some()
                                     && (selection_override
                                         || terminal.modes().mouse_tracking == MouseTracking::Off);
                                 if !local_drag
                                     && matches!(
-                                        mouse_modes(&terminal, motion.state).mouse_tracking,
+                                        modes.mouse_tracking,
                                         MouseTracking::Drag | MouseTracking::Motion
                                     )
                                     && let button = held_button(motion.state).unwrap_or(0)
                                     && let Some(bytes) = mouse_report(
-                                        mouse_modes(&terminal, motion.state),
+                                        modes,
                                         MouseEvent {
                                             button,
                                             x: motion.event_x,
@@ -684,7 +684,7 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
                                             released: false,
                                             motion: true,
                                         },
-                                        configured_metrics(&font, &config),
+                                        cell_metrics,
                                         [config.window.padding_x, config.window.padding_y],
                                         [
                                             terminal.active_grid().width(),
@@ -696,9 +696,7 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
                                         input.push(&bytes);
                                         last_mouse_report = Some(bytes);
                                     }
-                                } else if (local_drag
-                                    || mouse_modes(&terminal, motion.state).mouse_tracking
-                                        == MouseTracking::Off)
+                                } else if (local_drag || modes.mouse_tracking == MouseTracking::Off)
                                     && held_button(motion.state) == Some(1)
                                     && terminal.selection().is_some()
                                     && let Some(anchor) = selection_anchor
@@ -710,7 +708,7 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
                                         motion.event_y,
                                         last_winsize.pixel_height,
                                         config.window.padding_y,
-                                        configured_metrics(&font, &config).height,
+                                        cell_metrics.height,
                                     )
                                     .map(|(direction, _)| direction);
                                     if direction != autoscroll_dir {
@@ -729,7 +727,7 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
                                     let point = selection_point(
                                         pointer.0,
                                         pointer.1,
-                                        configured_metrics(&font, &config),
+                                        cell_metrics,
                                         &terminal,
                                         [config.window.padding_x, config.window.padding_y],
                                     );
@@ -778,7 +776,14 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
                 2 => {
                     // Window, font and configuration stay fixed during this
                     // bounded drain; RIS preserves the terminal's host metadata.
-                    update_host_properties(&mut terminal, &config, &font, last_winsize);
+                    // The helper stores only when the resolved values change.
+                    update_host_properties(
+                        &mut terminal,
+                        &config,
+                        cell_metrics,
+                        last_winsize,
+                        &mut last_host_properties,
+                    );
                     for _ in 0..16 {
                         match pty.read(&mut buffer) {
                             Ok(0) => break,
@@ -814,7 +819,6 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
                                 if !replies.is_empty() {
                                     input.push(&replies);
                                 }
-                                invalidated = true;
                             }
                             Err(error) if error.kind() == io::ErrorKind::WouldBlock => break,
                             Err(error) if error.raw_os_error() == Some(libc::EIO) => break,
@@ -822,6 +826,7 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
                             Err(error) => return Err(error.into()),
                         }
                     }
+                    invalidated |= terminal.active_grid().has_dirty_rows();
                 }
                 3 => {
                     let mut expirations = 0u64;
@@ -878,12 +883,11 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
                             || terminal.modes().mouse_tracking == MouseTracking::Off)
                         && terminal.selection().is_some()
                     {
-                        let metrics = configured_metrics(&font, &config);
                         let lines = mouse::selection_scroll(
                             pointer.1,
                             last_winsize.pixel_height,
                             config.window.padding_y,
-                            metrics.height,
+                            cell_metrics.height,
                         )
                         .map_or(1, |(_, lines)| lines);
                         if direction < 0 {
@@ -894,7 +898,7 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
                         let point = selection_point(
                             pointer.0,
                             pointer.1,
-                            metrics,
+                            cell_metrics,
                             &terminal,
                             [config.window.padding_x, config.window.padding_y],
                         );
@@ -986,7 +990,7 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
                     font_resize_pending = true;
                     invalidated = true;
                     if !config.window.dynamic_title || terminal.title().is_empty() {
-                        set_title(&connection, window, &config.window.title)?;
+                        set_title(&connection, window, &title_atoms, &config.window.title)?;
                     }
                     set_class(&connection, window, &config.window.class)?;
                 }
@@ -1015,13 +1019,12 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
         }
         if running && let Some(event) = pending_resize {
             let started = stats.start();
-            let metrics = configured_metrics(&font, &config);
             resize(
                 &mut terminal,
                 &mut pty,
                 &mut last_winsize,
                 &mut renderer,
-                (metrics.width, metrics.height),
+                (cell_metrics.width, cell_metrics.height),
                 (config.window.padding_x, config.window.padding_y),
                 event,
                 &mut stats,
@@ -1049,8 +1052,7 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
         }
         if config.window.dynamic_title && terminal.title() != previous_title {
             previous_title = terminal.title().to_owned();
-            set_title(&connection, window, &previous_title)?;
-            invalidated = true;
+            set_title(&connection, window, &title_atoms, &previous_title)?;
         }
         pointer_cursor.update(
             &connection,
@@ -1059,10 +1061,7 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
             terminal.modes().mouse_tracking != MouseTracking::Off,
         )?;
         let synchronized = if terminal.modes().synchronized_output || sync_gate.active() {
-            sync_gate.update(
-                terminal.modes().synchronized_output,
-                std::time::Instant::now(),
-            )
+            sync_gate.update(terminal.modes().synchronized_output, now)
         } else {
             false
         };
@@ -1073,7 +1072,6 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
             frame_pacer.suspend();
         }
         if invalidated && !synchronized {
-            let now = std::time::Instant::now();
             frame_pacer.request(now);
             if frame_pacer.ready(now) {
                 frame_pacer.submitted(now);
@@ -1087,6 +1085,8 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
             }
         }
         stats.maybe_report();
+        // A child can exit while a descendant keeps the PTY slave open, so no
+        // fd event is guaranteed. Poll each pass rather than delaying reaping.
         if pty.try_wait()?.is_some() {
             running = false;
         }
@@ -1426,17 +1426,38 @@ fn set_autoscroll_timer(fd: i32, enabled: bool) -> io::Result<()> {
     Ok(())
 }
 
+/// Interned once at startup so title updates never pay synchronous
+/// `intern_atom(...).reply()` round-trips for names that never change.
+struct TitleAtoms {
+    net_wm_name: u32,
+    utf8_string: u32,
+}
+
+impl TitleAtoms {
+    fn new(connection: &XCBConnection) -> Result<Self, Box<dyn std::error::Error>> {
+        let atom = |name: &[u8]| -> Result<u32, Box<dyn std::error::Error>> {
+            Ok(connection.intern_atom(false, name)?.reply()?.atom)
+        };
+        Ok(Self {
+            net_wm_name: atom(b"_NET_WM_NAME")?,
+            utf8_string: atom(b"UTF8_STRING")?,
+        })
+    }
+}
+
 fn set_title(
     connection: &XCBConnection,
     window: u32,
+    atoms: &TitleAtoms,
     title: &str,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let atom = connection
-        .intern_atom(false, b"_NET_WM_NAME")?
-        .reply()?
-        .atom;
-    let utf8 = connection.intern_atom(false, b"UTF8_STRING")?.reply()?.atom;
-    connection.change_property8(PropMode::REPLACE, window, atom, utf8, title.as_bytes())?;
+    connection.change_property8(
+        PropMode::REPLACE,
+        window,
+        atoms.net_wm_name,
+        atoms.utf8_string,
+        title.as_bytes(),
+    )?;
     connection.change_property8(
         PropMode::REPLACE,
         window,
@@ -1984,10 +2005,18 @@ fn held_button(state: KeyButMask) -> Option<u8> {
     }
 }
 
-fn update_host_properties(terminal: &mut Terminal, config: &AppConfig, font: &Font, size: PtySize) {
+/// Updates the metadata that OSC/CSI queries read back from the terminal, but
+/// only when the resolved values actually changed. RIS does not clear these
+/// fields, so an identical re-store on every PTY wake is redundant.
+fn update_host_properties(
+    terminal: &mut Terminal,
+    config: &AppConfig,
+    metrics: CellMetrics,
+    size: PtySize,
+    last: &mut Option<aura_core::HostProperties>,
+) {
     let palette = config.colors.palette();
-    let metrics = configured_metrics(font, config);
-    terminal.set_host_properties(aura_core::HostProperties {
+    let properties = aura_core::HostProperties {
         foreground: palette.foreground,
         background: palette.background,
         cursor: config.colors.cursor.unwrap_or(palette.foreground),
@@ -1997,7 +2026,11 @@ fn update_host_properties(terminal: &mut Terminal, config: &AppConfig, font: &Fo
             metrics.height.min(u16::MAX as u32) as u16,
         ],
         window_pixels: [size.pixel_width, size.pixel_height],
-    });
+    };
+    if *last != Some(properties) {
+        terminal.set_host_properties(properties);
+        *last = Some(properties);
+    }
 }
 
 fn set_class(
