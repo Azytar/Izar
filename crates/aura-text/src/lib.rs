@@ -1348,6 +1348,63 @@ mod tests {
 
     use super::*;
 
+    /// Resolves a family to a file whose stem names one of `expected_stems`.
+    /// `resolve_family_path` is a heuristic search, so a hit alone does not
+    /// prove that the file belongs to the requested family.
+    fn resolve_family_fixture(family: &str, expected_stems: &[&str]) -> Option<PathBuf> {
+        let path = Font::resolve_family_path(family)?;
+        let stem = normalize_name(&path.file_stem()?.to_str()?.to_lowercase());
+        expected_stems
+            .iter()
+            .any(|expected| normalize_name(&expected.to_lowercase()) == stem)
+            .then_some(path)
+    }
+
+    /// Primary face with real sibling Italic and Bold Italic files, plus the
+    /// verified standalone Bold face used by the explicit-style assertions.
+    fn style_face_fixture() -> Option<(Font, PathBuf)> {
+        let regular = resolve_family_fixture(
+            "Liberation Mono",
+            &["LiberationMono", "LiberationMonoRegular"],
+        )?;
+        let bold = resolve_family_fixture("Liberation Mono Bold", &["LiberationMonoBold"])?;
+        let font = Font::load(Some(&regular), 18.0).ok()?;
+        if font.styles.iter().any(Option::is_none) {
+            return None;
+        }
+        let sibling = faces::sibling_style_path(&regular, "Bold")?;
+        (sibling == bold).then_some((font, bold))
+    }
+
+    /// A real color emoji face covering U+1F600, verified by file stem, color
+    /// strikes and cmap rather than by the fallback search heuristic.
+    fn color_emoji_fixture() -> Option<PathBuf> {
+        let path = resolve_family_fixture("Noto Color Emoji", &["NotoColorEmoji"])?;
+        let bytes = std::fs::read(&path).ok()?;
+        let face = FontRef::from_index(&bytes, 0)?;
+        (faces::has_color(face) && faces::covers(face, "😀")).then_some(path)
+    }
+
+    /// Monospace primary lacking U+1F600 so the color fallback is exercised.
+    fn primary_without_emoji_fixture() -> Option<Font> {
+        let mut paths = Vec::new();
+        if let Some(path) = default_font_path() {
+            paths.push(path);
+        }
+        for family in ["Liberation Mono", "DejaVu Sans Mono"] {
+            if let Some(path) = Font::resolve_family_path(family) {
+                paths.push(path);
+            }
+        }
+        paths.into_iter().find_map(|path| {
+            let font = Font::load(Some(&path), 14.0).ok()?;
+            let covers = font
+                .face(0)
+                .is_some_and(|face| face.charmap().map('😀') != 0);
+            (!covers).then_some(font)
+        })
+    }
+
     #[test]
     fn real_styles_match_native_faces_without_double_synthetic_styling() {
         let Some(path) = Font::resolve_family_path("DejaVu Sans Mono") else {
@@ -1381,7 +1438,10 @@ mod tests {
 
     #[test]
     fn explicit_style_faces_invalidate_cache_and_missing_faces_leave_it_intact() {
-        let mut font = Font::load(None, 18.0).unwrap();
+        let Some((mut font, path)) = style_face_fixture() else {
+            eprintln!("skipped: Liberation Mono with real sibling style faces unavailable");
+            return;
+        };
         let metrics = font.metrics();
         let native_italic = font.styles[1].as_ref().unwrap().bytes.clone();
         let native_both = font.styles[2].as_ref().unwrap().bytes.clone();
@@ -1391,10 +1451,6 @@ mod tests {
                 .is_err()
         );
         assert_eq!(font.glyphs.len(), 1);
-        let Some(path) = Font::resolve_family_path("Liberation Mono Bold") else {
-            eprintln!("skipped: Liberation Mono Bold unavailable");
-            return;
-        };
         font.set_style_face(true, false, path.to_str(), None)
             .unwrap();
         assert!(font.glyphs.is_empty());
@@ -1719,17 +1775,27 @@ mod tests {
 
     #[test]
     fn color_emoji_resolves_to_rgba_uploads_when_present() {
-        let mut font =
-            Font::load(None, 14.0).expect("Linux test environment provides a monospace font");
-        let (_, info, upload) = font.glyph('😀', false, false).unwrap();
-        if font.fallback_count() == 0 {
-            eprintln!("no fallback faces installed; skipping emoji coverage check");
+        let Some(emoji_path) = color_emoji_fixture() else {
+            eprintln!("skipped: no color emoji face covering U+1F600 installed");
             return;
-        }
+        };
+        let Some(mut font) = primary_without_emoji_fixture() else {
+            eprintln!("skipped: no monospace primary lacking U+1F600 available");
+            return;
+        };
+        font.set_fallback_families(&[emoji_path.to_string_lossy().into_owned()]);
+        let (_, info, upload) = font.glyph('😀', false, false).unwrap();
         let Some(upload) = upload else {
             eprintln!("emoji face has no raster for U+1F600 on this system");
             return;
         };
+        assert!(
+            font.fallbacks.iter().any(|face| {
+                FontRef::from_index(&face.bytes, face.index)
+                    .is_some_and(|face| faces::has_color(face) && faces::covers(face, "😀"))
+            }),
+            "configured color emoji face must be loaded"
+        );
         assert!(
             info.color,
             "emoji raster must be flagged for the color atlas"
