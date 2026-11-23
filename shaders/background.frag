@@ -14,8 +14,11 @@ void main() {
     float local_x, local_y;
     if (grid.background_dense != 0u) {
         uvec2 p = uvec2(gl_FragCoord.xy - vec2(grid.padding_x, grid.padding_y));
-        uint col = min(uint(float(p.x) / grid.cell_width), grid.cols - 1u);
-        uint row = min(uint(float(p.y) / grid.cell_height), grid.rows - 1u);
+        // Cell extents are always integral (u32 metrics + i32 spacing, clamped
+        // to >= 1). Integer division keeps cell boundaries exact on drivers
+        // whose float division rounds n/n just below 1.0.
+        uint col = min(p.x / max(uint(grid.cell_width), 1u), grid.cols - 1u);
+        uint row = min(p.y / max(uint(grid.cell_height), 1u), grid.rows - 1u);
         uint index = row * grid.cols + col;
         Cell cell = cells[index];
         fg = cell.fg;
@@ -54,12 +57,21 @@ void main() {
             if (style == 1u) paint = bottom <= band || (bottom > 2.0 * band && bottom <= 3.0 * band);
             if (style == 2u) {
                 // A triangle wave gives deterministic cell-aligned curls without an atlas.
-                float phase = mod(local_x, 6.0 * band) / (3.0 * band);
-                float wave = 1.0 + 2.0 * abs(phase - 1.0);
-                paint = bottom > wave * band && bottom <= (wave + 1.0) * band;
+                // `local_x` and `bottom` are integral here; evaluate the wave in
+                // integer arithmetic so the top edge of every band is inclusive
+                // even where float division/mod would round just below a bound.
+                uint lx = uint(local_x);
+                uint bottom_px = uint(bottom);
+                uint period = 6u * thick;
+                uint center = 3u * thick;
+                uint phase = lx % period;
+                uint wave = 3u * thick + 2u * (phase > center ? phase - center : center - phase);
+                paint = 3u * bottom_px > wave && 3u * bottom_px <= wave + 3u * thick;
             }
-            if (style == 3u) paint = bottom <= band && mod(local_x, 2.0 * band) < band;
-            if (style == 4u) paint = bottom <= band && mod(local_x, 6.0 * band) < 4.0 * band;
+            // Dotted/dashed phases are integer cell-relative pixels; float mod
+            // can return the full period for an exact multiple on some drivers.
+            if (style == 3u) paint = bottom <= band && uint(local_x) % (2u * thick) < thick;
+            if (style == 4u) paint = bottom <= band && uint(local_x) % (6u * thick) < 4u * thick;
             uint underline_color = stored_underline == 0xffffffffu ? fg : stored_underline;
             if ((flags & 128u) != 0u && stored_underline != 0xffffffffu) underline_color = (underline_color & 0x00fefefeu) >> 1u;
             if (paint) color = unpack_color(underline_color);

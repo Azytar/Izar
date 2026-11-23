@@ -69,6 +69,80 @@ fn cell_backgrounds_cover_odd_grids_exactly_with_padding_and_spacing() {
 }
 
 #[test]
+fn dense_and_sparse_backgrounds_agree_on_cell_boundaries_at_odd_metrics() {
+    if !require_gpu() {
+        eprintln!("skipped: no Vulkan 1.3 graphics device available");
+        return;
+    }
+    // The dense path derives a cell index from the fragment coordinate; the
+    // sparse path draws one quad per cell. Both must paint the same pixels.
+    // Size 9 gives odd, non-power-of-two cell extents on the system fonts,
+    // where float division at an exact cell boundary can round just below the
+    // next integer and select the preceding cell.
+    let size = 9.0;
+    let mut font = Font::load(None, size).unwrap();
+    let metrics = font.metrics();
+    let (columns, rows) = (5usize, 3usize);
+    let (cw, ch) = (metrics.width + 1, metrics.height + 2);
+    let width = cw * columns as u32 + 8;
+    let height = ch * rows as u32 + 10;
+    let color = |cell: usize| {
+        [
+            (cell * 37 % 256) as u8,
+            (cell * 53 % 256) as u8,
+            (cell * 71 % 256) as u8,
+        ]
+    };
+    let mut draw = |painted: &[usize]| {
+        let mut terminal = Terminal::new(columns, rows).unwrap();
+        terminal.process(b"\x1b[?25l");
+        for &cell in painted {
+            let (row, col) = (cell / columns, cell % columns);
+            let [r, g, b] = color(cell);
+            terminal.process(
+                format!("\x1b[{};{}H\x1b[48;2;{r};{g};{b}m ", row + 1, col + 1).as_bytes(),
+            );
+        }
+        let mut renderer = OffscreenRenderer::new(width, height).unwrap();
+        renderer.set_padding(4, 5);
+        renderer.set_cell_spacing(1, 2);
+        renderer.render(&mut terminal, &mut font).unwrap()
+    };
+    let all: Vec<usize> = (0..columns * rows).collect();
+    let dense = draw(&all);
+    let few = [0, 7, 14];
+    let sparse = draw(&few);
+    let pixel = |data: &[u8], x: u32, y: u32| {
+        let offset = ((y * width + x) * 4) as usize;
+        [
+            data[offset],
+            data[offset + 1],
+            data[offset + 2],
+            data[offset + 3],
+        ]
+    };
+    for &cell in &few {
+        let (row, col) = ((cell / columns) as u32, (cell % columns) as u32);
+        let [r, g, b] = color(cell);
+        for y in 5 + row * ch..5 + (row + 1) * ch {
+            for x in 4 + col * cw..4 + (col + 1) * cw {
+                let expected = [r, g, b, 255];
+                assert_eq!(pixel(&dense, x, y), expected, "dense size={size} ({x},{y})");
+                assert_eq!(
+                    pixel(&sparse, x, y),
+                    expected,
+                    "sparse size={size} ({x},{y})"
+                );
+            }
+        }
+    }
+    // The sparse frame must really be sparse, or the comparison proves nothing.
+    assert_eq!(pixel(&sparse, 4 + cw, 5), [24, 24, 24, 255]);
+    let [r, g, b] = color(1);
+    assert_eq!(pixel(&dense, 4 + cw, 5), [r, g, b, 255]);
+}
+
+#[test]
 fn sparse_backgrounds_and_erasure_keep_every_default_pixel_with_custom_palettes() {
     if !require_gpu() {
         return;
