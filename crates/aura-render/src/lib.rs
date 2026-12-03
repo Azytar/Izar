@@ -243,6 +243,18 @@ pub struct RenderTimings {
     pub record_submit: Option<std::time::Duration>,
     pub present_call: Option<std::time::Duration>,
     pub surface_rebuild: Option<std::time::Duration>,
+    /// No image was available without waiting, so nothing was drawn or
+    /// presented. The caller must keep the damage pending and retry later
+    /// instead of treating this as a completed frame.
+    pub deferred: bool,
+}
+
+/// A zero-timeout Vulkan wait that has nothing to report yet.
+///
+/// `VK_TIMEOUT` (fence) and `VK_NOT_READY` (acquire) both mean "try again
+/// later", never "fail": the reactor must stay free to drain X11 and the PTY.
+fn would_block(result: vk::Result) -> bool {
+    matches!(result, vk::Result::TIMEOUT | vk::Result::NOT_READY)
 }
 
 /// Owns the surface-bound Vulkan device and all frame-in-flight resources.
@@ -365,7 +377,8 @@ impl OffscreenRenderer {
             .queue_priorities(&priority)];
         let mut features13 = vk::PhysicalDeviceVulkan13Features::default()
             .dynamic_rendering(true)
-            .synchronization2(true);
+            .synchronization2(true)
+            .shader_demote_to_helper_invocation(true);
         let device_info = vk::DeviceCreateInfo::default()
             .queue_create_infos(&queues)
             .push_next(&mut features13);
@@ -831,7 +844,8 @@ impl Renderer {
         let device_extensions = [ash::khr::swapchain::NAME.as_ptr()];
         let mut features13 = vk::PhysicalDeviceVulkan13Features::default()
             .dynamic_rendering(true)
-            .synchronization2(true);
+            .synchronization2(true)
+            .shader_demote_to_helper_invocation(true);
         let device_info = vk::DeviceCreateInfo::default()
             .queue_create_infos(&queues)
             .enabled_extension_names(&device_extensions)
@@ -1016,14 +1030,22 @@ impl Renderer {
         let frame_index = self.frame_index;
         let fence = self.frames[frame_index].fence;
         let image_available = self.frames[frame_index].image_available;
-        unsafe { self.device.wait_for_fences(&[fence], true, u64::MAX) }
-            .map_err(vk_error("wait frame fence"))?;
+        // A zero timeout keeps the reactor responsive: if the previous frame
+        // has not retired, report "retry" instead of sleeping in the event loop.
+        match unsafe { self.device.wait_for_fences(&[fence], true, 0) } {
+            Ok(()) => {}
+            Err(result) if would_block(result) => {
+                timings.deferred = true;
+                return Ok(timings);
+            }
+            Err(result) => return Err(vk_error("wait frame fence")(result)),
+        }
         timings.fence_wait = started.map(|start| start.elapsed());
         let started = measure.then(std::time::Instant::now);
         let acquired = unsafe {
             self.swapchain_loader.acquire_next_image(
                 self.swapchain,
-                u64::MAX,
+                0,
                 image_available,
                 vk::Fence::null(),
             )
@@ -1031,6 +1053,12 @@ impl Renderer {
         timings.acquire = started.map(|start| start.elapsed());
         let (image_index, suboptimal) = match acquired {
             Ok(result) => result,
+            // The presentation engine owns every image right now. Returning
+            // lets the reactor service input/PTY; the pacer retries shortly.
+            Err(result) if would_block(result) => {
+                timings.deferred = true;
+                return Ok(timings);
+            }
             Err(vk::Result::ERROR_OUT_OF_DATE_KHR) => {
                 let started = measure.then(std::time::Instant::now);
                 let rebuilt =
@@ -1776,6 +1804,9 @@ fn choose_offscreen_device(instance: &Instance) -> Result<(vk::PhysicalDevice, u
         if features13.dynamic_rendering != vk::TRUE || features13.synchronization2 != vk::TRUE {
             continue;
         }
+        if features13.shader_demote_to_helper_invocation != vk::TRUE {
+            continue;
+        }
         if let Some((index, _)) =
             unsafe { instance.get_physical_device_queue_family_properties(physical) }
                 .iter()
@@ -1785,7 +1816,7 @@ fn choose_offscreen_device(instance: &Instance) -> Result<(vk::PhysicalDevice, u
             return Ok((physical, index as u32));
         }
     }
-    Err("no Vulkan 1.3 device has dynamic rendering, synchronization2, and a graphics queue".into())
+    Err("no Vulkan 1.3 device has dynamic rendering, synchronization2, shader demote and a graphics queue".into())
 }
 
 fn create_offscreen_target(
@@ -2119,6 +2150,9 @@ fn choose_device(
         let mut features = vk::PhysicalDeviceFeatures2::default().push_next(&mut features13);
         unsafe { instance.get_physical_device_features2(physical, &mut features) };
         if features13.dynamic_rendering != vk::TRUE || features13.synchronization2 != vk::TRUE {
+            continue;
+        }
+        if features13.shader_demote_to_helper_invocation != vk::TRUE {
             continue;
         }
         let extensions = unsafe { instance.enumerate_device_extension_properties(physical) }
@@ -2889,7 +2923,10 @@ fn record_frame(device: &Device, frame: &Frame, draw: &FrameDraw) -> Result<(), 
         .level_count(1)
         .layer_count(1);
     let to_color = [vk::ImageMemoryBarrier2::default()
-        .src_stage_mask(vk::PipelineStageFlags2::NONE)
+        // The acquire semaphore is waited at COLOR_ATTACHMENT_OUTPUT, so the
+        // layout transition must be ordered after that stage or it can run
+        // before the presentation engine has released the image.
+        .src_stage_mask(vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT)
         .dst_stage_mask(vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT)
         .dst_access_mask(vk::AccessFlags2::COLOR_ATTACHMENT_WRITE)
         .old_layout(vk::ImageLayout::UNDEFINED)
@@ -3335,6 +3372,16 @@ mod tests {
             0x0000ff
         );
         assert_eq!(color(&Palette::DARK, DEFAULT_COLOR, false), 0x181818);
+    }
+
+    #[test]
+    fn a_zero_timeout_vulkan_wait_only_retries_when_nothing_is_ready() {
+        assert!(would_block(vk::Result::TIMEOUT));
+        assert!(would_block(vk::Result::NOT_READY));
+        assert!(!would_block(vk::Result::SUCCESS));
+        assert!(!would_block(vk::Result::ERROR_OUT_OF_DATE_KHR));
+        assert!(!would_block(vk::Result::ERROR_SURFACE_LOST_KHR));
+        assert!(!would_block(vk::Result::ERROR_DEVICE_LOST));
     }
 
     fn test_params(extent: (u32, u32), images: u32) -> SurfaceParameters {

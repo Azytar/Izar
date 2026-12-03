@@ -38,6 +38,13 @@ impl FramePacer {
         self.next_frame = Some(now + self.interval);
     }
 
+    /// A frame could not be acquired without waiting. Retry after one pacing
+    /// interval: this is a bounded timer wakeup, not a busy poll, and the
+    /// reactor keeps draining X11 and the PTY until it fires.
+    pub fn defer(&mut self, now: Instant) {
+        self.deadline = Some(now + self.interval);
+    }
+
     pub fn suspend(&mut self) {
         self.deadline = None;
     }
@@ -76,6 +83,21 @@ mod tests {
         pacer.request(now + Duration::from_secs(5));
         assert!(pacer.ready(now + Duration::from_secs(5)));
         assert_eq!(pacer.timeout_ms(now + Duration::from_secs(5)), 0);
+    }
+
+    #[test]
+    fn a_deferred_frame_retries_on_a_timer_instead_of_spinning() {
+        let now = Instant::now();
+        let mut pacer = FramePacer::new(120);
+        pacer.request(now);
+        assert!(pacer.ready(now));
+        pacer.defer(now);
+        // Not ready immediately, but armed: epoll sleeps until the deadline.
+        assert!(!pacer.ready(now));
+        assert_eq!(pacer.timeout_ms(now), 9);
+        assert!(pacer.ready(now + Duration::from_millis(9)));
+        pacer.submitted(now + Duration::from_millis(9));
+        assert_eq!(pacer.timeout_ms(now + Duration::from_millis(9)), -1);
     }
 
     #[test]

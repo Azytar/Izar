@@ -1130,16 +1130,22 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
         if invalidated && !synchronized {
             frame_pacer.request(now);
             if frame_pacer.ready(now) {
-                frame_pacer.submitted(now);
                 let started = stats.start();
                 let timings = renderer
                     .render_with_timings(&mut terminal, &mut font, cursor_blink_on, stats.enabled())
                     .map_err(io::Error::other)?;
-                stats.finish("frame_total", started);
-                stats.finish("input_to_present", input_pending.take());
-                stats.finish("pty_to_present", pty_pending.take());
-                stats.renderer(timings);
-                invalidated = false;
+                if timings.deferred {
+                    // No image without waiting: keep the damage pending and
+                    // let the reactor sleep until the bounded retry deadline.
+                    frame_pacer.defer(std::time::Instant::now());
+                } else {
+                    frame_pacer.submitted(now);
+                    stats.finish("frame_total", started);
+                    stats.finish("input_to_present", input_pending.take());
+                    stats.finish("pty_to_present", pty_pending.take());
+                    stats.renderer(timings);
+                    invalidated = false;
+                }
             }
         }
         stats.maybe_report();
