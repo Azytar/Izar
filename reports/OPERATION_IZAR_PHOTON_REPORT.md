@@ -165,7 +165,17 @@ inotify present it stays disarmed, so it causes no periodic wakeups. `P-G16`
 
 ## 20. Multi-instance scaling
 
-Not measured in this campaign.
+Static instances (blink off, 80×24, 6 s after launch), measured in B2:
+
+| Instances | RSS total | PSS total | Threads | FDs |
+| --- | ---: | ---: | ---: | ---: |
+| 1 | 44 116 KiB | 25 250 KiB | 5 | 21 |
+| 2 | 88 028 KiB | 39 747 KiB | 10 | 42 |
+| 4 | 175 228 KiB | 67 404 KiB | 20 | 84 |
+
+RSS is flat per instance (~44 MiB) and PSS per instance falls as shared pages
+amortise. This does not justify a shared daemon. Blinking-cursor instances,
+active/static mixes and 8/16 instances were not measured.
 
 ## 21. Visual correctness
 
