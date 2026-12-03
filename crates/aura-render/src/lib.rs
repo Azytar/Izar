@@ -194,7 +194,7 @@ struct AtlasUploadContext<'a> {
     atlas: vk::Image,
 }
 
-struct FrameDraw {
+struct FrameDraw<'a> {
     image: vk::Image,
     view: vk::ImageView,
     background: vk::Pipeline,
@@ -207,6 +207,12 @@ struct FrameDraw {
     draw_background: Option<BackgroundMode>,
     final_layout: vk::ImageLayout,
     readback: Option<vk::Buffer>,
+    /// Timestamp pool and frame slot; None when profiling is disabled.
+    timestamps: Option<(&'a GpuTimestamps, usize)>,
+    /// Scissored update region; None repaints the whole target.
+    damage: Option<vk::Rect2D>,
+    /// Layout the target is already in, so a partial update preserves pixels.
+    old_layout: vk::ImageLayout,
 }
 
 /// How frames are handed to the presentation engine.
@@ -255,6 +261,207 @@ pub struct RenderTimings {
 /// later", never "fail": the reactor must stay free to drain X11 and the PTY.
 fn would_block(result: vk::Result) -> bool {
     matches!(result, vk::Result::TIMEOUT | vk::Result::NOT_READY)
+}
+
+/// `vkResetQueryPool` is a host command and needs this Vulkan 1.2 feature.
+fn host_query_reset_supported(instance: &Instance, physical: vk::PhysicalDevice) -> bool {
+    let mut features12 = vk::PhysicalDeviceVulkan12Features::default();
+    let mut features = vk::PhysicalDeviceFeatures2::default().push_next(&mut features12);
+    // SAFETY: `features` chains a writable Vulkan12 features struct.
+    unsafe { instance.get_physical_device_features2(physical, &mut features) };
+    features12.host_query_reset == vk::TRUE
+}
+
+/// GPU timestamp spans for one submitted frame, in nanoseconds.
+///
+/// A missing span means its query results were not available when the frame
+/// slot was recycled. Results are never waited for: a GPU interval is not CPU
+/// time, and it may include bubbles where the shader units were idle.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct GpuFrameTimings {
+    /// Whole command-buffer span, first to last timestamp.
+    pub frame: Option<f64>,
+    /// Dynamic-rendering span, including both draws.
+    pub render: Option<f64>,
+    /// Atlas transfer span; only the windowed renderer measures uploads.
+    pub transfer: Option<f64>,
+}
+
+/// Query slots per frame: frame begin/end and render begin/end.
+const TIMESTAMPS_PER_FRAME: u32 = 4;
+/// Transfer begin/end live after every frame slot.
+const TRANSFER_QUERY: u32 = TIMESTAMPS_PER_FRAME * FRAMES as u32;
+const TIMESTAMP_QUERIES: u32 = TRANSFER_QUERY + 2;
+
+/// Reusable timestamp query pool with deferred, non-blocking result reads.
+///
+/// Each frame-in-flight owns a fixed slot range. A slot is only reset after
+/// its fence has retired, so a pending query is never overwritten.
+struct GpuTimestamps {
+    pool: vk::QueryPool,
+    /// `timestampValidBits` mask: counters wrap inside this width.
+    valid_mask: u64,
+    /// Nanoseconds per tick (`timestampPeriod`).
+    period_ns: f64,
+    results: [GpuFrameTimings; FRAMES],
+    /// A slot is readable only after a submission wrote it. Interior
+    /// mutability keeps the recording path borrowing the pool immutably.
+    submitted: [std::cell::Cell<bool>; FRAMES],
+}
+
+impl GpuTimestamps {
+    fn new(
+        instance: &Instance,
+        device: &Device,
+        physical: vk::PhysicalDevice,
+        queue_family: u32,
+    ) -> Result<Option<Self>, String> {
+        let properties = unsafe { instance.get_physical_device_properties(physical) };
+        if properties.limits.timestamp_compute_and_graphics == 0 {
+            return Ok(None);
+        }
+        let families = unsafe { instance.get_physical_device_queue_family_properties(physical) };
+        let valid_bits = families
+            .get(queue_family as usize)
+            .map_or(0, |family| family.timestamp_valid_bits);
+        if valid_bits == 0 || !host_query_reset_supported(instance, physical) {
+            return Ok(None);
+        }
+        let info = vk::QueryPoolCreateInfo::default()
+            .query_type(vk::QueryType::TIMESTAMP)
+            .query_count(TIMESTAMP_QUERIES);
+        // SAFETY: the device is live and the pool description is valid.
+        let pool = unsafe { device.create_query_pool(&info, None) }
+            .map_err(vk_error("create timestamp query pool"))?;
+        // SAFETY: the pool was just created and nothing references it yet.
+        unsafe { device.reset_query_pool(pool, 0, TIMESTAMP_QUERIES) };
+        Ok(Some(Self {
+            pool,
+            valid_mask: if valid_bits >= 64 {
+                u64::MAX
+            } else {
+                (1u64 << valid_bits) - 1
+            },
+            period_ns: f64::from(properties.limits.timestamp_period),
+            results: [GpuFrameTimings::default(); FRAMES],
+            submitted: [const { std::cell::Cell::new(false) }; FRAMES],
+        }))
+    }
+
+    fn destroy(&self, device: &Device) {
+        // SAFETY: device idle has retired every query and the pool is owned here.
+        unsafe { device.destroy_query_pool(self.pool, None) };
+    }
+
+    /// Resets a frame slot. The caller guarantees its fence signaled.
+    fn reset(&self, device: &Device, frame: usize) {
+        let base = frame as u32 * TIMESTAMPS_PER_FRAME;
+        // SAFETY: no submission still references these queries.
+        unsafe { device.reset_query_pool(self.pool, base, TIMESTAMPS_PER_FRAME) };
+    }
+
+    /// Resets the transfer pair after its upload fence signaled.
+    fn reset_transfer(&self, device: &Device) {
+        // SAFETY: the uploader fence serializes reuse of these two queries.
+        unsafe { device.reset_query_pool(self.pool, TRANSFER_QUERY, 2) };
+    }
+
+    fn write(&self, device: &Device, command: vk::CommandBuffer, query: u32) {
+        // SAFETY: `query` belongs to this pool and the command buffer is recording.
+        unsafe {
+            device.cmd_write_timestamp2(
+                command,
+                vk::PipelineStageFlags2::ALL_COMMANDS,
+                self.pool,
+                query,
+            )
+        };
+    }
+
+    fn write_frame_begin(&self, device: &Device, command: vk::CommandBuffer, frame: usize) {
+        self.submitted[frame].set(true);
+        self.write(device, command, frame as u32 * TIMESTAMPS_PER_FRAME);
+    }
+
+    fn write_render_begin(&self, device: &Device, command: vk::CommandBuffer, frame: usize) {
+        self.write(device, command, frame as u32 * TIMESTAMPS_PER_FRAME + 1);
+    }
+
+    fn write_render_end(&self, device: &Device, command: vk::CommandBuffer, frame: usize) {
+        self.write(device, command, frame as u32 * TIMESTAMPS_PER_FRAME + 2);
+    }
+
+    fn write_frame_end(&self, device: &Device, command: vk::CommandBuffer, frame: usize) {
+        self.write(device, command, frame as u32 * TIMESTAMPS_PER_FRAME + 3);
+    }
+
+    fn write_transfer_begin(&self, device: &Device, command: vk::CommandBuffer) {
+        self.write(device, command, TRANSFER_QUERY);
+    }
+
+    fn write_transfer_end(&self, device: &Device, command: vk::CommandBuffer) {
+        self.write(device, command, TRANSFER_QUERY + 1);
+    }
+
+    /// Reads four queries without waiting.
+    ///
+    /// `VK_NOT_READY` is the availability signal: without
+    /// `VK_QUERY_RESULT_PARTIAL_BIT` the driver writes nothing until every
+    /// query is ready, so a pending slot is simply deferred. Results are only
+    /// read after the frame fence signals, so the ready case is the norm.
+    fn read(
+        &self,
+        device: &Device,
+        base: u32,
+    ) -> Result<Option<[u64; TIMESTAMPS_PER_FRAME as usize]>, String> {
+        let mut data = [0u64; TIMESTAMPS_PER_FRAME as usize];
+        let flags = vk::QueryResultFlags::TYPE_64;
+        // SAFETY: `data` holds one u64 per query and TYPE_64 requests 64-bit results.
+        match unsafe { device.get_query_pool_results(self.pool, base, &mut data, flags) } {
+            Ok(()) => {}
+            Err(vk::Result::NOT_READY) => return Ok(None),
+            Err(error) => return Err(format!("read timestamp queries: {error:?}")),
+        }
+        Ok(Some(data))
+    }
+
+    fn span(&self, start: u64, end: u64) -> f64 {
+        (end.wrapping_sub(start) & self.valid_mask) as f64 * self.period_ns
+    }
+
+    /// Collects a retired frame slot and returns its spans when available.
+    fn collect(
+        &mut self,
+        device: &Device,
+        frame: usize,
+    ) -> Result<Option<GpuFrameTimings>, String> {
+        let base = frame as u32 * TIMESTAMPS_PER_FRAME;
+        let Some([begin, render_begin, render_end, end]) = self.read(device, base)? else {
+            return Ok(None);
+        };
+        let timings = GpuFrameTimings {
+            frame: Some(self.span(begin, end)),
+            render: Some(self.span(render_begin, render_end)),
+            transfer: self.results[frame].transfer,
+        };
+        self.results[frame] = timings;
+        Ok(Some(timings))
+    }
+
+    /// Collects the transfer pair after the upload fence signaled.
+    fn collect_transfer(&mut self, device: &Device, frame: usize) -> Result<(), String> {
+        let mut data = [0u64; 2];
+        let flags = vk::QueryResultFlags::TYPE_64;
+        // SAFETY: `data` holds one u64 per transfer query.
+        match unsafe { device.get_query_pool_results(self.pool, TRANSFER_QUERY, &mut data, flags) }
+        {
+            Ok(()) => {}
+            Err(vk::Result::NOT_READY) => return Ok(()),
+            Err(error) => return Err(format!("read transfer timestamps: {error:?}")),
+        }
+        self.results[frame].transfer = Some(self.span(data[0], data[1]));
+        Ok(())
+    }
 }
 
 /// Owns the surface-bound Vulkan device and all frame-in-flight resources.
@@ -309,6 +516,8 @@ pub struct Renderer {
     spacing: [i32; 2],
     present_mode: PresentMode,
     active_present: vk::PresentModeKHR,
+    gpu: Option<GpuTimestamps>,
+    gpu_profile: Option<GpuFrameTimings>,
 }
 
 /// Vulkan renderer for deterministic image readback without a window system.
@@ -349,6 +558,10 @@ pub struct OffscreenRenderer {
     focused: bool,
     padding: [u32; 2],
     spacing: [i32; 2],
+    gpu: Option<GpuTimestamps>,
+    gpu_profile: Option<GpuFrameTimings>,
+    damage: Option<vk::Rect2D>,
+    target_valid: bool,
 }
 
 impl OffscreenRenderer {
@@ -379,9 +592,14 @@ impl OffscreenRenderer {
             .dynamic_rendering(true)
             .synchronization2(true)
             .shader_demote_to_helper_invocation(true);
+        let mut features12 = vk::PhysicalDeviceVulkan12Features::default();
+        if host_query_reset_supported(&instance, physical) {
+            features12 = features12.host_query_reset(true);
+        }
         let device_info = vk::DeviceCreateInfo::default()
             .queue_create_infos(&queues)
-            .push_next(&mut features13);
+            .push_next(&mut features13)
+            .push_next(&mut features12);
         let device = unsafe { instance.create_device(physical, &device_info, None) }
             .map_err(vk_error("offscreen Vulkan logical device creation"))?;
         let queue = unsafe { device.get_device_queue(queue_family, 0) };
@@ -472,7 +690,57 @@ impl OffscreenRenderer {
             focused: true,
             padding: [0; 2],
             spacing: [0; 2],
+            gpu: None,
+            gpu_profile: None,
+            damage: None,
+            target_valid: false,
         })
+    }
+
+    /// Restricts the next render to a pixel rectangle.
+    ///
+    /// The target keeps its previous contents outside the rectangle, so this
+    /// models a persistent render target updated by damage. `None` repaints
+    /// everything. Clamped to the target extent.
+    pub fn set_damage(&mut self, rect: Option<(u32, u32, u32, u32)>) {
+        self.damage = rect.map(|(x, y, width, height)| {
+            let x = x.min(self.extent.width);
+            let y = y.min(self.extent.height);
+            vk::Rect2D {
+                offset: vk::Offset2D {
+                    x: x as i32,
+                    y: y as i32,
+                },
+                extent: vk::Extent2D {
+                    width: width.min(self.extent.width - x),
+                    height: height.min(self.extent.height - y),
+                },
+            }
+        });
+    }
+
+    /// Enables GPU timestamp collection for this renderer.
+    ///
+    /// Returns an error when the device or queue family exposes no timestamp
+    /// support, rather than silently reporting zero-cost spans.
+    pub fn enable_gpu_profiling(&mut self) -> Result<(), String> {
+        if self.gpu.is_none() {
+            self.gpu = GpuTimestamps::new(
+                &self.instance,
+                &self.device,
+                self.physical,
+                self.queue_family,
+            )?;
+        }
+        if self.gpu.is_none() {
+            return Err("device does not support timestamp queries".into());
+        }
+        Ok(())
+    }
+
+    /// The most recent GPU spans, when profiling is enabled and available.
+    pub const fn gpu_profile(&self) -> Option<GpuFrameTimings> {
+        self.gpu_profile
     }
 
     /// Enables the terminal cursor in snapshots; snapshots hide it by default.
@@ -760,6 +1028,14 @@ impl OffscreenRenderer {
         };
         let draw_background = background_mode(&cells, &push, background_color);
         push.background_dense = u32::from(draw_background == Some(BackgroundMode::Dense));
+        // A partial update must load the previous contents; the first frame
+        // has nothing valid to preserve and always clears.
+        let damage = self.target_valid.then_some(self.damage).flatten();
+        let old_layout = if damage.is_some() {
+            vk::ImageLayout::TRANSFER_SRC_OPTIMAL
+        } else {
+            vk::ImageLayout::UNDEFINED
+        };
         record_frame(
             &self.device,
             frame,
@@ -776,6 +1052,9 @@ impl OffscreenRenderer {
                 draw_background,
                 final_layout: vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
                 readback: Some(readback.handle),
+                timestamps: self.gpu.as_ref().map(|gpu| (gpu, 0)),
+                damage,
+                old_layout,
             },
         )?;
         unsafe { self.device.reset_fences(&[frame.fence]) }
@@ -786,9 +1065,14 @@ impl OffscreenRenderer {
             .map_err(vk_error("submit offscreen frame"))?;
         unsafe { self.device.wait_for_fences(&[frame.fence], true, u64::MAX) }
             .map_err(vk_error("wait for offscreen readback"))?;
+        if let Some(gpu) = &mut self.gpu {
+            let profile = gpu.collect(&self.device, 0)?;
+            self.gpu_profile = profile;
+        }
         let byte_count = (self.extent.width * self.extent.height * 4) as usize;
         let pixels = unsafe { std::slice::from_raw_parts(readback.mapped, byte_count) }.to_vec();
         destroy_buffer(&self.device, &readback);
+        self.target_valid = true;
         Ok(pixels)
     }
 }
@@ -846,10 +1130,15 @@ impl Renderer {
             .dynamic_rendering(true)
             .synchronization2(true)
             .shader_demote_to_helper_invocation(true);
+        let mut features12 = vk::PhysicalDeviceVulkan12Features::default();
+        if host_query_reset_supported(&instance, physical) {
+            features12 = features12.host_query_reset(true);
+        }
         let device_info = vk::DeviceCreateInfo::default()
             .queue_create_infos(&queues)
             .enabled_extension_names(&device_extensions)
-            .push_next(&mut features13);
+            .push_next(&mut features13)
+            .push_next(&mut features12);
         let device = unsafe { instance.create_device(physical, &device_info, None) }
             .map_err(vk_error("Vulkan logical device creation"))?;
         let queue = unsafe { device.get_device_queue(queue_family, 0) };
@@ -961,7 +1250,33 @@ impl Renderer {
             spacing: [0; 2],
             present_mode,
             active_present: swap.present_mode,
+            gpu: None,
+            gpu_profile: None,
         })
+    }
+
+    /// Enables GPU timestamp collection for this renderer.
+    ///
+    /// Disabled by default: the queries are opt-in so the production frame
+    /// path pays nothing when profiling is off.
+    pub fn enable_gpu_profiling(&mut self) -> Result<(), String> {
+        if self.gpu.is_none() {
+            self.gpu = GpuTimestamps::new(
+                &self.instance,
+                &self.device,
+                self.physical,
+                self.queue_family,
+            )?;
+        }
+        if self.gpu.is_none() {
+            return Err("device does not support timestamp queries".into());
+        }
+        Ok(())
+    }
+
+    /// The latest GPU spans, collected only after the frame fence retired.
+    pub const fn gpu_profile(&self) -> Option<GpuFrameTimings> {
+        self.gpu_profile
     }
 
     /// Installs a colour palette. Takes effect on the next frame; nothing is
@@ -1041,6 +1356,12 @@ impl Renderer {
             Err(result) => return Err(vk_error("wait frame fence")(result)),
         }
         timings.fence_wait = started.map(|start| start.elapsed());
+        if let Some(gpu) = &mut self.gpu {
+            let profile = gpu.collect(&self.device, frame_index)?;
+            if profile.is_some() {
+                self.gpu_profile = profile;
+            }
+        }
         let started = measure.then(std::time::Instant::now);
         let acquired = unsafe {
             self.swapchain_loader.acquire_next_image(
@@ -1195,6 +1516,9 @@ impl Renderer {
                 draw_background,
                 final_layout: vk::ImageLayout::PRESENT_SRC_KHR,
                 readback: None,
+                timestamps: self.gpu.as_ref().map(|gpu| (gpu, frame_index)),
+                damage: None,
+                old_layout: vk::ImageLayout::UNDEFINED,
             },
         )?;
         let wait = [vk::SemaphoreSubmitInfo::default()
@@ -1674,6 +1998,11 @@ impl Renderer {
             device.begin_command_buffer(uploader.command, &vk::CommandBufferBeginInfo::default())
         }
         .map_err(vk_error("begin atlas upload"))?;
+        if let Some(gpu) = &self.gpu {
+            // The upload fence retired the previous transfer pair.
+            gpu.reset_transfer(device);
+            gpu.write_transfer_begin(device, uploader.command);
+        }
         let to_transfer = [vk::ImageMemoryBarrier2::default()
             .src_stage_mask(if initialized {
                 vk::PipelineStageFlags2::FRAGMENT_SHADER
@@ -1726,11 +2055,12 @@ impl Renderer {
                     .layer_count(1),
             )];
         let dep = vk::DependencyInfo::default().image_memory_barriers(&to_sample);
-        unsafe {
-            device.cmd_pipeline_barrier2(uploader.command, &dep);
-            device.end_command_buffer(uploader.command)
+        unsafe { device.cmd_pipeline_barrier2(uploader.command, &dep) };
+        if let Some(gpu) = &self.gpu {
+            gpu.write_transfer_end(device, uploader.command);
         }
-        .map_err(vk_error("finish atlas upload"))?;
+        unsafe { device.end_command_buffer(uploader.command) }
+            .map_err(vk_error("finish atlas upload"))?;
         // Reset immediately before submitting. A failed submit leaves the
         // fence unsignaled; `pending` stays false so the next call skips its
         // entry wait and resubmits instead of blocking forever.
@@ -1750,6 +2080,10 @@ impl Renderer {
         unsafe { device.wait_for_fences(&[uploader.fence], true, u64::MAX) }
             .map_err(vk_error("wait for atlas upload"))?;
         uploader.pending = false;
+        let slot = self.frame_index;
+        if let Some(gpu) = &mut self.gpu {
+            gpu.collect_transfer(&self.device, slot)?;
+        }
         Ok(())
     }
 }
@@ -1758,6 +2092,9 @@ impl Drop for OffscreenRenderer {
     fn drop(&mut self) {
         unsafe {
             let _ = self.device.device_wait_idle();
+            if let Some(gpu) = &self.gpu {
+                gpu.destroy(&self.device);
+            }
             for frame in self.frames.drain(..) {
                 destroy_buffer(&self.device, &frame.cells);
                 destroy_buffer(&self.device, &frame.glyphs);
@@ -2090,6 +2427,9 @@ impl Drop for Renderer {
     fn drop(&mut self) {
         unsafe {
             let _ = self.device.device_wait_idle();
+            if let Some(gpu) = &self.gpu {
+                gpu.destroy(&self.device);
+            }
             // The uploader is shared by every atlas upload; retire it before
             // the device so no submission can still reference its resources.
             destroy_buffer(&self.device, &self.uploader.staging);
@@ -2912,12 +3252,20 @@ fn record_frame(device: &Device, frame: &Frame, draw: &FrameDraw) -> Result<(), 
         draw_background,
         final_layout,
         readback,
+        timestamps,
+        damage,
+        old_layout,
     } = draw;
     unsafe { device.reset_command_buffer(frame.command, vk::CommandBufferResetFlags::empty()) }
         .map_err(vk_error("reset frame command buffer"))?;
     let begin = vk::CommandBufferBeginInfo::default();
     unsafe { device.begin_command_buffer(frame.command, &begin) }
         .map_err(vk_error("begin frame command buffer"))?;
+    if let Some((timestamps, slot)) = timestamps {
+        // The frame fence retired this slot before recording.
+        timestamps.reset(device, *slot);
+        timestamps.write_frame_begin(device, frame.command, *slot);
+    }
     let range = vk::ImageSubresourceRange::default()
         .aspect_mask(vk::ImageAspectFlags::COLOR)
         .level_count(1)
@@ -2929,7 +3277,7 @@ fn record_frame(device: &Device, frame: &Frame, draw: &FrameDraw) -> Result<(), 
         .src_stage_mask(vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT)
         .dst_stage_mask(vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT)
         .dst_access_mask(vk::AccessFlags2::COLOR_ATTACHMENT_WRITE)
-        .old_layout(vk::ImageLayout::UNDEFINED)
+        .old_layout(*old_layout)
         .new_layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL)
         .image(*image)
         .subresource_range(range)];
@@ -2938,7 +3286,11 @@ fn record_frame(device: &Device, frame: &Frame, draw: &FrameDraw) -> Result<(), 
     let color = [vk::RenderingAttachmentInfo::default()
         .image_view(*view)
         .image_layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL)
-        .load_op(vk::AttachmentLoadOp::CLEAR)
+        .load_op(if damage.is_some() {
+            vk::AttachmentLoadOp::LOAD
+        } else {
+            vk::AttachmentLoadOp::CLEAR
+        })
         .store_op(vk::AttachmentStoreOp::STORE)
         .clear_value(vk::ClearValue {
             color: vk::ClearColorValue {
@@ -2957,8 +3309,35 @@ fn record_frame(device: &Device, frame: &Frame, draw: &FrameDraw) -> Result<(), 
         })
         .layer_count(1)
         .color_attachments(&color);
+    if let Some((timestamps, slot)) = timestamps {
+        timestamps.write_render_begin(device, frame.command, *slot);
+    }
     unsafe {
         device.cmd_begin_rendering(frame.command, &rendering);
+        if let Some(rect) = damage {
+            // LOAD preserves the rest of the target, but a glyph blended over
+            // its own previous pixels would accumulate alpha. Repaint the
+            // damaged rectangle from the background first; the clear is
+            // scissored, unlike a LOAD_OP_CLEAR attachment clear.
+            let attachment = [vk::ClearAttachment::default()
+                .aspect_mask(vk::ImageAspectFlags::COLOR)
+                .color_attachment(0)
+                .clear_value(vk::ClearValue {
+                    color: vk::ClearColorValue {
+                        float32: [
+                            (*background_color & 255) as f32 / 255.0,
+                            ((*background_color >> 8) & 255) as f32 / 255.0,
+                            ((*background_color >> 16) & 255) as f32 / 255.0,
+                            1.0,
+                        ],
+                    },
+                })];
+            let rects = [vk::ClearRect::default()
+                .rect(*rect)
+                .base_array_layer(0)
+                .layer_count(1)];
+            device.cmd_clear_attachments(frame.command, &attachment, &rects);
+        }
         device.cmd_set_viewport(
             frame.command,
             0,
@@ -2974,10 +3353,10 @@ fn record_frame(device: &Device, frame: &Frame, draw: &FrameDraw) -> Result<(), 
         device.cmd_set_scissor(
             frame.command,
             0,
-            &[vk::Rect2D {
+            &[damage.unwrap_or(vk::Rect2D {
                 offset: vk::Offset2D::default(),
                 extent: *extent,
-            }],
+            })],
         );
         device.cmd_bind_descriptor_sets(
             frame.command,
@@ -3006,6 +3385,11 @@ fn record_frame(device: &Device, frame: &Frame, draw: &FrameDraw) -> Result<(), 
         device.cmd_bind_pipeline(frame.command, vk::PipelineBindPoint::GRAPHICS, *text);
         device.cmd_draw(frame.command, 4, *instances, 0, 0);
         device.cmd_end_rendering(frame.command);
+    }
+    if let Some((timestamps, slot)) = timestamps {
+        timestamps.write_render_end(device, frame.command, *slot);
+    }
+    unsafe {
         let to_final = [vk::ImageMemoryBarrier2::default()
             .src_stage_mask(vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT)
             .src_access_mask(vk::AccessFlags2::COLOR_ATTACHMENT_WRITE)
@@ -3054,10 +3438,12 @@ fn record_frame(device: &Device, frame: &Frame, draw: &FrameDraw) -> Result<(), 
             let dep = vk::DependencyInfo::default().buffer_memory_barriers(&host_ready);
             device.cmd_pipeline_barrier2(frame.command, &dep);
         }
-        device
-            .end_command_buffer(frame.command)
-            .map_err(vk_error("end frame command buffer"))?;
     }
+    if let Some((timestamps, slot)) = timestamps {
+        timestamps.write_frame_end(device, frame.command, *slot);
+    }
+    unsafe { device.end_command_buffer(frame.command) }
+        .map_err(vk_error("end frame command buffer"))?;
     Ok(())
 }
 
@@ -3577,5 +3963,62 @@ mod tests {
             assert!(!renderer.atlas_uploaded);
             assert!(!renderer.color_uploaded);
         }
+    }
+
+    #[test]
+    fn damage_redraw_matches_full_redraw() {
+        let Ok(mut font) = Font::load(None, 18.0) else {
+            return;
+        };
+        let metrics = font.metrics();
+        let (cols, rows) = (20usize, 6usize);
+        let (width, height) = (metrics.width * cols as u32, metrics.height * rows as u32);
+        let Ok(mut renderer) = OffscreenRenderer::new(width, height) else {
+            return;
+        };
+        let mut terminal = Terminal::new(cols, rows).unwrap();
+        terminal.process(b"\x1b[?25l");
+        for row in 1..=rows {
+            terminal.process(format!("\x1b[{row};1H{}", "A".repeat(cols)).as_bytes());
+        }
+        renderer.render(&mut terminal, &mut font).unwrap();
+        // Repaint one row after a change that only affects that row.
+        terminal.process(b"\x1b[3;5H\x1b[41mB");
+        renderer.set_damage(Some((0, 2 * metrics.height, width, metrics.height)));
+        let damaged = renderer.render(&mut terminal, &mut font).unwrap();
+        let mut reference = OffscreenRenderer::new(width, height).unwrap();
+        let full = reference.render(&mut terminal, &mut font).unwrap();
+        assert_eq!(damaged, full, "a damaged redraw must equal a full redraw");
+    }
+
+    fn timestamps(valid_bits: u32, period_ns: f64) -> GpuTimestamps {
+        GpuTimestamps {
+            pool: vk::QueryPool::null(),
+            valid_mask: if valid_bits >= 64 {
+                u64::MAX
+            } else {
+                (1u64 << valid_bits) - 1
+            },
+            period_ns,
+            results: [GpuFrameTimings::default(); FRAMES],
+            submitted: [const { std::cell::Cell::new(false) }; FRAMES],
+        }
+    }
+
+    #[test]
+    fn timestamp_ticks_convert_to_nanoseconds() {
+        let ticks = timestamps(64, 1.0);
+        assert_eq!(ticks.span(1_000, 2_500), 1_500.0);
+        // timestampPeriod is nanoseconds per tick, not a frequency.
+        let scaled = timestamps(64, 2.5);
+        assert_eq!(scaled.span(100, 140), 100.0);
+    }
+
+    #[test]
+    fn timestamp_wraparound_respects_valid_bits() {
+        let narrow = timestamps(32, 1.0);
+        assert_eq!(narrow.span(0xffff_fff0, 0x10), 32.0);
+        let full = timestamps(64, 1.0);
+        assert_eq!(full.span(u64::MAX - 9, 5), 15.0);
     }
 }

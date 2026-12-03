@@ -223,6 +223,9 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
     renderer.set_cell_spacing(config.font.letter_spacing, config.font.line_spacing);
     renderer.set_palette(config.colors.palette());
     renderer.set_cursor_color(config.colors.cursor);
+    if perf::flag("AURA_GPU_PROFILE")? {
+        renderer.enable_gpu_profiling().map_err(io::Error::other)?;
+    }
     // The X11 background already paints the empty window. Let the first
     // Expose/PTY batch draw actual content instead of submitting a blank
     // frame before mapping and then immediately replacing it.
@@ -1144,6 +1147,7 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
                     stats.finish("input_to_present", input_pending.take());
                     stats.finish("pty_to_present", pty_pending.take());
                     stats.renderer(timings);
+                    stats.gpu(renderer.gpu_profile());
                     invalidated = false;
                 }
             }

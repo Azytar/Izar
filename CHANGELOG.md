@@ -23,6 +23,16 @@ per commit.
 
 ### Performance
 
+- Opt-in GPU timestamp instrumentation (`AURA_GPU_PROFILE=1`) reports
+  non-blocking frame, render-pass and atlas-transfer spans through
+  `AURA_PERF`. The query pool honours `timestampValidBits` wraparound, never
+  waits for results, and is disabled by default.
+- The offscreen renderer gained a damage-target prototype: a scissored clear
+  plus partial redraw that is pixel-identical to a full redraw, with a GPU
+  autopsy example measuring the cost curve. On the reference Vega 3 a
+  one-cell update costs 87 us against 929 us for a full 1080p glyph grid.
+  See `reports/OPERATION_IZAR_LUMEN_REPORT.md`.
+
 - Swapchain acquire and the frame-fence wait no longer block the reactor: they
   use a zero timeout and a deferred frame is retried on a bounded timer, so
   X11 and the PTY keep draining while the presentation engine holds every

@@ -1,10 +1,10 @@
 //! Opt-in host intervals; none of these measure display presentation latency.
 use std::time::{Duration, Instant};
 
-use aura_render::RenderTimings;
+use aura_render::{GpuFrameTimings, RenderTimings};
 
 const RETAINED: usize = 256;
-const NAMES: [&str; 14] = [
+const NAMES: [&str; 17] = [
     "parse",
     "font_resize",
     "window_resize",
@@ -19,6 +19,9 @@ const NAMES: [&str; 14] = [
     "surface_rebuild",
     "input_to_present",
     "pty_to_present",
+    "gpu_frame",
+    "gpu_render",
+    "gpu_transfer",
 ];
 
 pub fn flag(name: &str) -> Result<bool, std::io::Error> {
@@ -73,7 +76,7 @@ impl Samples {
 
 pub struct Perf {
     window_start: Option<Instant>,
-    stages: [Samples; 14],
+    stages: [Samples; 17],
     render_calls: u64,
 }
 
@@ -124,6 +127,23 @@ impl Perf {
             ("record_submit", timings.record_submit),
             ("present_call", timings.present_call),
             ("surface_rebuild", timings.surface_rebuild),
+        ] {
+            self.add(stage, elapsed);
+        }
+    }
+    /// Adds GPU spans when timestamp queries were enabled and available.
+    pub fn gpu(&mut self, timings: Option<GpuFrameTimings>) {
+        if !self.enabled() {
+            return;
+        }
+        let Some(timings) = timings else {
+            return;
+        };
+        let nanos = |span: Option<f64>| span.map(|ns| Duration::from_nanos(ns.max(0.0) as u64));
+        for (stage, elapsed) in [
+            ("gpu_frame", nanos(timings.frame)),
+            ("gpu_render", nanos(timings.render)),
+            ("gpu_transfer", nanos(timings.transfer)),
         ] {
             self.add(stage, elapsed);
         }
@@ -192,7 +212,7 @@ mod tests {
         });
         assert_eq!(perf.stages[5].count, 1);
         assert_eq!(perf.stages[7].count, 1);
-        for index in [0, 1, 2, 3, 4, 6, 8, 9, 10, 11] {
+        for index in [0, 1, 2, 3, 4, 6, 8, 9, 10, 11, 14, 15, 16] {
             assert_eq!(perf.stages[index].count, 0);
         }
         let mut off = Perf::new(false);
