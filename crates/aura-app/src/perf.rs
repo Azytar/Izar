@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 use aura_render::RenderTimings;
 
 const RETAINED: usize = 256;
-const NAMES: [&str; 12] = [
+const NAMES: [&str; 14] = [
     "parse",
     "font_resize",
     "window_resize",
@@ -17,6 +17,8 @@ const NAMES: [&str; 12] = [
     "record_submit",
     "present_call",
     "surface_rebuild",
+    "input_to_present",
+    "pty_to_present",
 ];
 
 pub fn flag(name: &str) -> Result<bool, std::io::Error> {
@@ -71,7 +73,7 @@ impl Samples {
 
 pub struct Perf {
     window_start: Option<Instant>,
-    stages: [Samples; 12],
+    stages: [Samples; 14],
     render_calls: u64,
 }
 

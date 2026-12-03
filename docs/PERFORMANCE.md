@@ -72,6 +72,37 @@ resets the cache; an independent full-grid reference is used in randomized
 row-update and cursor/selection differential tests. The offscreen renderer
 continues to use that reference scan.
 
+## Presentation mode and idle wakeups
+
+`window.present_mode` selects the Vulkan present mode at runtime; a mode the
+surface does not advertise falls back to FIFO. On the reference ASUS VivoBook
+X412DAP (Ryzen 3 3250U, Radeon Vega 3 / RADV, Xorg + Maverick, 1920x1080) a
+mailbox-capable surface measured, with a 120x32 DejaVu Sans Mono 12 grid while
+typing at `xdotool --delay 8`:
+
+| Metric | FIFO | MAILBOX |
+| --- | ---: | ---: |
+| `vkAcquireNextImageKHR`, p50 | 15.63 ms | 0.026 ms |
+| Key event to present call, p50 | 16.62 ms | 3.38 ms |
+| Key event to present call, p95 | 17.86 ms | 5.41 ms |
+| 20 MB PTY flood, wall time | 4.62 s | 0.68 s |
+
+These are single-run host intervals from `AURA_PERF`, not presentation-
+confirmed timings; `vkQueuePresentKHR` returning does not prove the pixels
+reached the screen. GPU engine time came from `drm-engine-gfx` in
+`/proc/<pid>/fdinfo`, attributed to the process rather than to the global
+`gpu_busy_percent`. Under a sustained colored flood at 240x60, MAILBOX used
+about 7.3% of wall time in GPU and ~96% of one CPU core, so the PTY/parser and
+per-frame CPU preparation, not the GPU, are the next bottleneck. `perf` could
+not sample this host (`perf_event_paranoid=2` without `CAP_PERFMON`), so that
+CPU attribution remains unverified beyond the stage timings.
+
+The event loop arms the cursor timer only for a focused window with a visible,
+blinking cursor, and configuration/cursor-settings changes arrive through
+inotify instead of a one-second timer. With blink disabled, a ten-second idle
+window recorded zero voluntary context switches, zero CPU ticks and zero GPU
+engine time.
+
 For a **CPU-only** microbenchmark (not a presentation benchmark), run:
 
 ```sh

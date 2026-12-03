@@ -35,6 +35,7 @@ title = "Terminal"
 class = "AURA Terminal"          # X11 WM_CLASS for window-manager rules
 dynamic_title = true             # allow the application to update the title
 max_fps = 120                    # 1..1000; render-call ceiling, not a presentation guarantee
+present_mode = "mailbox"        # mailbox | fifo | immediate; unsupported modes fall back to fifo
 
 [colors]
 theme = "dark"                   # dark | light | custom; custom starts from dark

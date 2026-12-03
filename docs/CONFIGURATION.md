@@ -104,10 +104,19 @@ or arguments, Aura keeps its configured interactive login-shell selection.
 
 ## Repaint scheduling
 
-`window.max_fps` limits render calls to 1..1000 per second (default 120), with
-a short initial coalescing delay. Input and PTY processing continue between
-repaints; an idle terminal does not poll for frames. This is a ceiling, not a
-promise of presented frames or display latency. The setting supports live reload.
+`window.max_fps` limits render calls to 1..1000 per second (default 120).
+Input and PTY processing continue between repaints; an idle terminal does not
+poll for frames and an idle request has no artificial coalescing delay. This is
+a ceiling, not a promise of presented frames or display latency. The setting
+supports live reload.
+
+`window.present_mode` selects how frames reach the presentation engine:
+`mailbox` (default: the latest frame replaces a queued one, so acquiring a
+swapchain image does not block the event loop), `fifo` (vsynced reference,
+universally supported, throttles rendering to the display) or `immediate`
+(may tear, opt-in only). A mode the surface does not advertise falls back to
+`fifo`; the effective mode is chosen at runtime. The setting supports live
+reload and is applied on the next swapchain recreation.
 Typing alone does not repaint an unchanged, visible cursor. Removing a selection,
 returning to the live view or restoring a hidden blink phase still repaints even
 when the application has disabled echo; application output schedules its own frame.

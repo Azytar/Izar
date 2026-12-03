@@ -66,6 +66,14 @@ fn gtk_values(text: &str) -> Values {
     values
 }
 
+/// Directories holding GTK settings files, for event-driven change detection.
+pub fn settings_directories() -> Vec<PathBuf> {
+    gtk_paths()
+        .into_iter()
+        .filter_map(|path| path.parent().map(std::path::Path::to_path_buf))
+        .collect()
+}
+
 fn gtk_paths() -> Vec<PathBuf> {
     let user = std::env::var_os("XDG_CONFIG_HOME")
         .filter(|value| !value.is_empty())

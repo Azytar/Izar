@@ -160,6 +160,7 @@ struct SwapchainState {
     views: Vec<vk::ImageView>,
     format: vk::Format,
     extent: vk::Extent2D,
+    present_mode: vk::PresentModeKHR,
 }
 
 struct SurfaceContext<'a> {
@@ -206,6 +207,29 @@ struct FrameDraw {
     draw_background: Option<BackgroundMode>,
     final_layout: vk::ImageLayout,
     readback: Option<vk::Buffer>,
+}
+
+/// How frames are handed to the presentation engine.
+///
+/// Unsupported modes fall back to FIFO, which every surface must provide.
+/// MAILBOX replaces a queued frame instead of blocking the submitter; IMMEDIATE
+/// may tear and is never selected implicitly.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PresentMode {
+    #[default]
+    Fifo,
+    Mailbox,
+    Immediate,
+}
+
+impl PresentMode {
+    const fn vulkan(self) -> vk::PresentModeKHR {
+        match self {
+            Self::Fifo => vk::PresentModeKHR::FIFO,
+            Self::Mailbox => vk::PresentModeKHR::MAILBOX,
+            Self::Immediate => vk::PresentModeKHR::IMMEDIATE,
+        }
+    }
 }
 
 /// Optional host intervals. Missing stages were not reached by this call.
@@ -271,6 +295,8 @@ pub struct Renderer {
     focused: bool,
     padding: [u32; 2],
     spacing: [i32; 2],
+    present_mode: PresentMode,
+    active_present: vk::PresentModeKHR,
 }
 
 /// Vulkan renderer for deterministic image readback without a window system.
@@ -768,6 +794,7 @@ impl Renderer {
         window: u32,
         width: u32,
         height: u32,
+        present_mode: PresentMode,
     ) -> Result<Self, String> {
         // Entry owns the dynamically loaded Vulkan loader for the entire instance lifetime.
         let entry = unsafe { Entry::load() }.map_err(|error| format!("Vulkan loader: {error}"))?;
@@ -821,7 +848,7 @@ impl Renderer {
             surface,
             queue_family,
         };
-        let params = surface_parameters(&surface_context, width, height)?;
+        let params = surface_parameters(&surface_context, width, height, present_mode)?;
         let swap = create_swapchain(&surface_context, &params)?;
         let descriptor_layout = create_descriptor_layout(&device)?;
         let push_range = [vk::PushConstantRange::default()
@@ -918,6 +945,8 @@ impl Renderer {
             focused: true,
             padding: [0; 2],
             spacing: [0; 2],
+            present_mode,
+            active_present: swap.present_mode,
         })
     }
 
@@ -1267,8 +1296,9 @@ impl Renderer {
             surface: self.surface,
             queue_family: self.queue_family,
         };
-        let params = surface_parameters(&context, width, height)?;
+        let params = surface_parameters(&context, width, height, self.present_mode)?;
         if !force
+            && params.present_mode == self.active_present
             && swapchain_can_be_reused(
                 &params,
                 self.extent,
@@ -1335,7 +1365,13 @@ impl Renderer {
         self.present_ready = present_ready;
         self.format = swap.format;
         self.extent = swap.extent;
+        self.active_present = swap.present_mode;
         Ok(true)
+    }
+
+    /// Changes the requested present mode; the next swapchain recreation applies it.
+    pub const fn set_present_mode(&mut self, mode: PresentMode) {
+        self.present_mode = mode;
     }
 
     fn prepare_grid(
@@ -2120,6 +2156,7 @@ struct SurfaceParameters {
     color_space: vk::ColorSpaceKHR,
     image_count: u32,
     pre_transform: vk::SurfaceTransformFlagsKHR,
+    present_mode: vk::PresentModeKHR,
 }
 
 /// Queries the surface for the parameters a swapchain would be created with.
@@ -2131,6 +2168,7 @@ fn surface_parameters(
     context: &SurfaceContext<'_>,
     width: u32,
     height: u32,
+    requested: PresentMode,
 ) -> Result<SurfaceParameters, String> {
     let SurfaceContext {
         device: _,
@@ -2164,12 +2202,22 @@ fn surface_parameters(
     } else {
         caps.max_image_count
     });
+    let modes =
+        unsafe { surface_loader.get_physical_device_surface_present_modes(*physical, *surface) }
+            .map_err(vk_error("query surface present modes"))?;
+    // FIFO is mandatory for every surface; anything else must be advertised.
+    let present_mode = if modes.contains(&requested.vulkan()) {
+        requested.vulkan()
+    } else {
+        vk::PresentModeKHR::FIFO
+    };
     Ok(SurfaceParameters {
         extent,
         format: selected_format.format,
         color_space: selected_format.color_space,
         image_count,
         pre_transform: caps.current_transform,
+        present_mode,
     })
 }
 
@@ -2216,7 +2264,7 @@ fn create_swapchain(
         .queue_family_indices(&families)
         .pre_transform(params.pre_transform)
         .composite_alpha(vk::CompositeAlphaFlagsKHR::OPAQUE)
-        .present_mode(vk::PresentModeKHR::FIFO)
+        .present_mode(params.present_mode)
         .clipped(true);
     let swapchain =
         unsafe { loader.create_swapchain(&info, None) }.map_err(vk_error("create swapchain"))?;
@@ -2245,6 +2293,7 @@ fn create_swapchain(
         views,
         format: params.format,
         extent: params.extent,
+        present_mode: params.present_mode,
     })
 }
 
@@ -3298,6 +3347,7 @@ mod tests {
             color_space: vk::ColorSpaceKHR::SRGB_NONLINEAR,
             image_count: images,
             pre_transform: vk::SurfaceTransformFlagsKHR::IDENTITY,
+            present_mode: vk::PresentModeKHR::FIFO,
         }
     }
 

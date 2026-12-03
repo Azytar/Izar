@@ -23,9 +23,10 @@ impl FramePacer {
     }
 
     pub fn request(&mut self, now: Instant) {
-        self.deadline.get_or_insert_with(|| {
-            (now + Duration::from_millis(1)).max(self.next_frame.unwrap_or(now))
-        });
+        // No artificial floor: an idle pacer renders on the next pass. The
+        // ceiling only defers frames while a burst is already being served.
+        self.deadline
+            .get_or_insert_with(|| now.max(self.next_frame.unwrap_or(now)));
     }
 
     pub fn ready(&self, now: Instant) -> bool {
@@ -62,17 +63,19 @@ mod tests {
         let mut pacer = FramePacer::new(120);
         assert_eq!(pacer.timeout_ms(now), -1);
         pacer.request(now);
+        // An idle request is ready immediately: no coalescing floor.
+        assert!(pacer.ready(now));
         pacer.request(now + Duration::from_micros(900));
-        assert!(!pacer.ready(now + Duration::from_micros(999)));
-        assert!(pacer.ready(now + Duration::from_millis(1)));
-        pacer.submitted(now + Duration::from_millis(1));
+        assert!(pacer.ready(now + Duration::from_micros(999)));
+        pacer.submitted(now);
         assert_eq!(pacer.timeout_ms(now), -1);
         pacer.request(now + Duration::from_millis(2));
-        assert!(!pacer.ready(now + Duration::from_millis(9)));
-        assert!(pacer.ready(now + Duration::from_millis(10)));
-        pacer.submitted(now + Duration::from_millis(10));
+        assert!(!pacer.ready(now + Duration::from_millis(7)));
+        assert!(pacer.ready(now + Duration::from_millis(9)));
+        pacer.submitted(now + Duration::from_millis(9));
         pacer.request(now + Duration::from_secs(5));
-        assert_eq!(pacer.timeout_ms(now + Duration::from_secs(5)), 1);
+        assert!(pacer.ready(now + Duration::from_secs(5)));
+        assert_eq!(pacer.timeout_ms(now + Duration::from_secs(5)), 0);
     }
 
     #[test]

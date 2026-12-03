@@ -546,6 +546,21 @@ pub struct WindowConfig {
     pub class: String,
     pub dynamic_title: bool,
     pub max_fps: u32,
+    pub present_mode: PresentMode,
+}
+
+/// How the Vulkan swapchain hands frames to the presentation engine.
+///
+/// `Mailbox` is the default: the latest frame replaces a queued one, so
+/// acquiring an image never blocks the event loop that must keep draining the
+/// PTY and X11. `Fifo` is the universally supported vsynced reference and
+/// throttles rendering to the display rate. `Immediate` may tear and is opt-in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PresentMode {
+    Fifo,
+    #[default]
+    Mailbox,
+    Immediate,
 }
 
 impl WindowConfig {
@@ -628,6 +643,21 @@ impl WindowConfig {
                 .and_then(toml::Value::as_bool)
                 .unwrap_or(true),
             max_fps: interaction::bounded(&window, "max_fps", 120, 1, 1000, "window")? as u32,
+            present_mode: match window
+                .get("present_mode")
+                .and_then(toml::Value::as_str)
+                .unwrap_or("mailbox")
+            {
+                "fifo" => PresentMode::Fifo,
+                "mailbox" => PresentMode::Mailbox,
+                "immediate" => PresentMode::Immediate,
+                other => {
+                    return Err(ConfigError::invalid_value(
+                        "window.present_mode",
+                        format!("unknown mode {other:?}; expected fifo, mailbox or immediate"),
+                    ));
+                }
+            },
         })
     }
 }
@@ -1037,6 +1067,7 @@ fn validate_config(table: &toml::Table) -> Result<(), ConfigError> {
                 ("title", String),
                 ("class", String),
                 ("dynamic_title", Boolean),
+                ("present_mode", String),
             ],
         ),
         (
@@ -1135,6 +1166,7 @@ impl AppConfig {
                 title: "Terminal".into(),
                 class: "AURA Terminal".into(),
                 dynamic_title: true,
+                present_mode: PresentMode::Mailbox,
             },
             colors: ColorsConfig {
                 theme: ThemeKind::default(),
@@ -1746,6 +1778,36 @@ columns = 0
         }
         for value in ["0", "-1", "1001", "120.0", "true", "\"120\""] {
             assert!(parse(&format!("[window]\nmax_fps = {value}")).is_err());
+        }
+    }
+
+    #[test]
+    fn present_mode_accepts_only_known_names_and_defaults_to_mailbox() {
+        let parse = |text: &str| AppConfig::load_from_text(&toml::from_str(text).unwrap());
+        assert_eq!(parse("").unwrap().window.present_mode, PresentMode::Mailbox);
+        assert_eq!(
+            parse("[window]\npresent_mode = \"fifo\"")
+                .unwrap()
+                .window
+                .present_mode,
+            PresentMode::Fifo
+        );
+        assert_eq!(
+            parse("[window]\npresent_mode = \"mailbox\"")
+                .unwrap()
+                .window
+                .present_mode,
+            PresentMode::Mailbox
+        );
+        assert_eq!(
+            parse("[window]\npresent_mode = \"immediate\"")
+                .unwrap()
+                .window
+                .present_mode,
+            PresentMode::Immediate
+        );
+        for value in ["\"fifo_relaxed\"", "\"MAILBOX\"", "1", "true"] {
+            assert!(parse(&format!("[window]\npresent_mode = {value}")).is_err());
         }
     }
 

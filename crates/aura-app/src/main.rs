@@ -24,7 +24,7 @@ use ash::vk;
 use aura_config::{AppConfig, FontGeometry, RuntimeFontSize, grid_dimensions};
 use aura_core::{MouseTracking, SelectionPoint, Terminal};
 use aura_pty::{Pty, PtySize};
-use aura_render::Renderer;
+use aura_render::{PresentMode as RenderPresentMode, Renderer};
 use aura_text::{CellMetrics, Font};
 use base64::Engine;
 use x11rb::connection::Connection;
@@ -78,6 +78,9 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
     };
     let mut key_bindings = bindings::Bindings::new(&config.keyboard)?;
     let mut config_watcher = config_reload::Watcher::new(config_path);
+    for directory in pointer_settings::settings_directories() {
+        config_watcher.watch_dir(&directory);
+    }
     if options.check_config {
         load_font(&config, config.font.size)?;
         println!("configuration OK");
@@ -207,8 +210,14 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
     )?;
     // XCB stays alive in this scope, so the raw pointer remains valid until Renderer is dropped.
     let raw_connection = connection.as_raw_xcb_connection().cast();
-    let mut renderer = Renderer::new(raw_connection, window, pixel_width, pixel_height)
-        .map_err(io::Error::other)?;
+    let mut renderer = Renderer::new(
+        raw_connection,
+        window,
+        pixel_width,
+        pixel_height,
+        render_present_mode(config.window.present_mode),
+    )
+    .map_err(io::Error::other)?;
     renderer.set_glyph_offset(config.font.offset_x, config.font.offset_y);
     renderer.set_padding(config.window.padding_x, config.window.padding_y);
     renderer.set_cell_spacing(config.font.letter_spacing, config.font.line_spacing);
@@ -237,7 +246,8 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
     }
     // SAFETY: timerfd_create returned a new descriptor owned by this scope.
     let _timer_owner = unsafe { OwnedFd::from_raw_fd(timer) };
-    set_periodic_timer(timer, config.cursor.blink_interval_ms)?;
+    // The cursor timer stays disarmed until a blinking, visible cursor can
+    // actually change the surface; the event loop reconciles it each pass.
     // Configuration polling is independent from the cursor's typing reset.
     // SAFETY: timerfd_create has no borrowed memory and returns a new descriptor.
     let reload_timer = unsafe {
@@ -251,7 +261,16 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
     }
     // SAFETY: the successful timerfd_create returned an owned descriptor.
     let _reload_timer_owner = unsafe { OwnedFd::from_raw_fd(reload_timer) };
-    set_periodic_timer(reload_timer, 1000)?;
+    set_periodic_timer(
+        reload_timer,
+        if config_watcher.fd().is_some() {
+            0
+        } else if config.general.live_config_reload {
+            1000
+        } else {
+            0
+        },
+    )?;
     let autoscroll_timer = unsafe {
         libc::timerfd_create(
             libc::CLOCK_MONOTONIC,
@@ -275,7 +294,11 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
     epoll_add(epoll, timer, 3, libc::EPOLLIN as u32)?;
     epoll_add(epoll, autoscroll_timer, 5, libc::EPOLLIN as u32)?;
     epoll_add(epoll, termination.fd(), 4, libc::EPOLLIN as u32)?;
-    epoll_add(epoll, reload_timer, 6, libc::EPOLLIN as u32)?;
+    if let Some(fd) = config_watcher.fd() {
+        epoll_add(epoll, fd, 7, libc::EPOLLIN as u32)?;
+    } else {
+        epoll_add(epoll, reload_timer, 6, libc::EPOLLIN as u32)?;
+    }
     let mut sync_gate = sync::SyncGate::new(std::time::Duration::from_millis(
         config.general.sync_timeout_ms,
     ));
@@ -291,6 +314,10 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
     let mut frame_pacer = frame_pacing::FramePacer::new(config.window.max_fps);
     let mut font_resize_pending = false;
     let mut cursor_blink_on = true;
+    let mut focused = true;
+    let mut blink_armed_ms = 0u64;
+    let mut input_pending: Option<std::time::Instant> = None;
+    let mut pty_pending: Option<std::time::Instant> = None;
     let mut selection_anchor = None;
     let mut selection_override = false;
     let mut selection_kind = SelectionKind::Cell;
@@ -384,8 +411,10 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
                                     input.push(bytes);
                                 }
                                 renderer.set_focused(true);
+                                focused = true;
                                 last_typing = std::time::Instant::now();
                                 set_periodic_timer(timer, config.cursor.blink_interval_ms)?;
+                                blink_armed_ms = config.cursor.blink_interval_ms;
                                 cursor_blink_on = true;
                                 invalidated = true;
                             }
@@ -394,6 +423,7 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
                                     && logical_focus_event(event.mode, event.detail) =>
                             {
                                 renderer.set_focused(false);
+                                focused = false;
                                 invalidated = true;
                                 pressed_keys.clear();
                                 if let Some(bytes) = terminal.focus_report(false) {
@@ -429,6 +459,7 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
                             Event::KeyPress(key) => {
                                 pointer_hidden = true;
                                 last_typing = std::time::Instant::now();
+                                input_pending.get_or_insert_with(std::time::Instant::now);
                                 set_periodic_timer(timer, config.cursor.blink_interval_ms)?;
                                 let (sym, mut modifiers) = keyboard.key(&key);
                                 if let Some(mask) = enhanced_keys::modifier_mask(sym) {
@@ -789,6 +820,9 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
                             Ok(0) => break,
                             Ok(length) => {
                                 last_mouse_report = None;
+                                if length > 0 {
+                                    pty_pending.get_or_insert_with(std::time::Instant::now);
+                                }
                                 let started = stats.start();
                                 let replies = terminal.process(&buffer[..length]);
                                 stats.finish("parse", started);
@@ -863,6 +897,14 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
                             size_of::<u64>(),
                         )
                     };
+                    if config.general.live_config_reload && config_watcher.changed() {
+                        reload_pending = true;
+                    }
+                    pointer_cursor.poll_settings(&connection, screen_index)?;
+                }
+                7 => {
+                    // inotify coalesces events; the stamp comparison decides
+                    // whether an edit actually changed a loaded file.
                     if config.general.live_config_reload && config_watcher.changed() {
                         reload_pending = true;
                     }
@@ -946,6 +988,9 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
                     if next.window.max_fps != config.window.max_fps {
                         frame_pacer.set_max_fps(next.window.max_fps);
                     }
+                    if next.window.present_mode != config.window.present_mode {
+                        renderer.set_present_mode(render_present_mode(next.window.present_mode));
+                    }
                     if next.font.size != config.font.size {
                         font_sizes = RuntimeFontSize::new(next.font.size);
                     }
@@ -981,6 +1026,17 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
                     )?;
                     clipboard.max_paste_bytes = next.security.max_paste_bytes;
                     set_periodic_timer(timer, next.cursor.blink_interval_ms)?;
+                    blink_armed_ms = next.cursor.blink_interval_ms;
+                    set_periodic_timer(
+                        reload_timer,
+                        if config_watcher.fd().is_some() {
+                            0
+                        } else if next.general.live_config_reload {
+                            1000
+                        } else {
+                            0
+                        },
+                    )?;
                     sync_gate = sync::SyncGate::new(std::time::Duration::from_millis(
                         next.general.sync_timeout_ms,
                     ));
@@ -1080,11 +1136,29 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
                     .render_with_timings(&mut terminal, &mut font, cursor_blink_on, stats.enabled())
                     .map_err(io::Error::other)?;
                 stats.finish("frame_total", started);
+                stats.finish("input_to_present", input_pending.take());
+                stats.finish("pty_to_present", pty_pending.take());
                 stats.renderer(timings);
                 invalidated = false;
             }
         }
         stats.maybe_report();
+        // The cursor timer exists only to animate a cursor that can change
+        // pixels: blinking configured, cursor visible, live viewport, focused.
+        let blink_ms = if config.cursor.blink
+            && terminal.modes().cursor_blink
+            && terminal.modes().cursor_visible
+            && terminal.viewport_offset() == 0
+            && focused
+        {
+            config.cursor.blink_interval_ms
+        } else {
+            0
+        };
+        if blink_ms != blink_armed_ms {
+            set_periodic_timer(timer, blink_ms)?;
+            blink_armed_ms = blink_ms;
+        }
         // A child can exit while a descendant keeps the PTY slave open, so no
         // fd event is guaranteed. Poll each pass rather than delaying reaping.
         if pty.try_wait()?.is_some() {
@@ -1133,6 +1207,14 @@ fn arguments() -> Result<LaunchOptions, Box<dyn std::error::Error>> {
         }
     }
     Ok(Some(options))
+}
+
+fn render_present_mode(mode: aura_config::PresentMode) -> RenderPresentMode {
+    match mode {
+        aura_config::PresentMode::Fifo => RenderPresentMode::Fifo,
+        aura_config::PresentMode::Mailbox => RenderPresentMode::Mailbox,
+        aura_config::PresentMode::Immediate => RenderPresentMode::Immediate,
+    }
 }
 
 fn load_font(config: &AppConfig, size: f32) -> Result<Font, Box<dyn std::error::Error>> {

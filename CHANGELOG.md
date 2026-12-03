@@ -23,6 +23,21 @@ per commit.
 
 ### Performance
 
+- Frame pacing no longer adds a fixed 1 ms coalescing floor; an idle request
+  renders on the next pass and the `max_fps` ceiling only defers frames while a
+  burst is already being served.
+- The swapchain can use `MAILBOX` presentation (`window.present_mode`, default
+  `mailbox`). Acquiring an image no longer blocks the event loop on the display
+  refresh: measured on the reference Vega 3, `vkAcquireNextImageKHR` fell from
+  15.6 ms to 0.03 ms p50 and key-to-present latency from 16.6 ms to 3.4 ms p50.
+  A 20 MB PTY flood completed in 0.68 s instead of 4.62 s. `fifo` remains
+  selectable as the vsynced reference and is the automatic fallback when the
+  surface does not advertise the requested mode.
+- The cursor blink timer is armed only when a focused window shows a blinking,
+  visible cursor, and the one-second configuration poll was replaced by an
+  inotify-driven reactor (with a timer fallback when inotify is unavailable).
+  An idle terminal with blink disabled now records zero wakeups over ten
+  seconds; with blink enabled it wakes only for the two justified blink phases.
 - PTY control sequences that only change future text attributes, update the
   window title or query the terminal no longer schedule a GPU frame.
 - Cursor blink ticks redraw the window only when they change the visible cursor.
