@@ -187,6 +187,10 @@ pub struct Font {
     // All face, style and size changes clear it with the atlas.
     scalar_glyphs: [Option<ScalarGlyph>; SCALAR_CACHE_ENTRIES],
     context: ScaleContext,
+    // Scalar-path counters for cache-hit evidence; reset with the atlas.
+    glyph_requests: u64,
+    glyph_cache_hits: u64,
+    glyph_rasterizations: u64,
 }
 
 impl Font {
@@ -254,6 +258,9 @@ impl Font {
             scalar_lookup: HashMap::new(),
             scalar_glyphs: [None; SCALAR_CACHE_ENTRIES],
             context: ScaleContext::new(),
+            glyph_requests: 0,
+            glyph_cache_hits: 0,
+            glyph_rasterizations: 0,
         })
     }
 
@@ -295,6 +302,22 @@ impl Font {
         self.color_shelf_x = 1;
         self.color_shelf_y = 1;
         self.color_shelf_height = 0;
+        self.glyph_requests = 0;
+        self.glyph_cache_hits = 0;
+        self.glyph_rasterizations = 0;
+    }
+
+    /// Scalar-path counters since the last atlas invalidation:
+    /// `(requests, cache hits, rasterizations)`.
+    ///
+    /// A hit means the glyph was served from the front cache, the scalar memo
+    /// or the resident glyph table; a rasterization means a new atlas entry.
+    pub const fn glyph_cache_stats(&self) -> (u64, u64, u64) {
+        (
+            self.glyph_requests,
+            self.glyph_cache_hits,
+            self.glyph_rasterizations,
+        )
     }
 
     /// Resolves a font family name or filesystem path to a concrete font file.
@@ -397,6 +420,7 @@ impl Font {
         bold: bool,
         italic: bool,
     ) -> Result<(u32, GlyphInfo, Option<GlyphUpload>), String> {
+        self.glyph_requests = self.glyph_requests.saturating_add(1);
         let slot = ((ch as usize).wrapping_mul(33)
             ^ (usize::from(bold) * 67)
             ^ (usize::from(italic) * 19))
@@ -406,6 +430,7 @@ impl Font {
             && cached.bold == bold
             && cached.italic == italic
         {
+            self.glyph_cache_hits = self.glyph_cache_hits.saturating_add(1);
             return Ok((cached.index, cached.info, None));
         }
         let scalar_key = ScalarKey { ch, bold, italic };
@@ -417,9 +442,15 @@ impl Font {
                 index,
                 info,
             });
+            self.glyph_cache_hits = self.glyph_cache_hits.saturating_add(1);
             return Ok((index, info, None));
         }
         let (index, info, upload) = self.lookup_or_rasterize_glyph(ch, bold, italic)?;
+        if upload.is_some() {
+            self.glyph_rasterizations = self.glyph_rasterizations.saturating_add(1);
+        } else {
+            self.glyph_cache_hits = self.glyph_cache_hits.saturating_add(1);
+        }
         self.scalar_lookup.insert(scalar_key, (index, info));
         self.scalar_glyphs[slot] = Some(ScalarGlyph {
             ch,
@@ -1184,6 +1215,36 @@ fn load_fallbacks(configured: &[PathBuf]) -> Vec<FaceData> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_hot_ascii_corpus_is_served_from_the_glyph_cache() {
+        let mut font = Font::load(None, 12.0).unwrap();
+        let corpus: Vec<char> =
+            "the quick brown fox jumps over the lazy dog 0123456789 ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+                .chars()
+                .collect();
+        // The cold pass rasterizes each distinct glyph exactly once.
+        for &ch in &corpus {
+            font.glyph(ch, false, false).unwrap();
+        }
+        let (requests0, hits0, rasterizations0) = font.glyph_cache_stats();
+        for _ in 0..20 {
+            for &ch in &corpus {
+                font.glyph(ch, false, false).unwrap();
+            }
+        }
+        let (requests, hits, rasterizations) = font.glyph_cache_stats();
+        assert_eq!(
+            rasterizations, rasterizations0,
+            "a resident glyph must never be rasterized again"
+        );
+        let hot_requests = requests - requests0;
+        let hot_hits = hits - hits0;
+        assert!(
+            hot_hits * 100 >= hot_requests * 99,
+            "hot corpus hit rate {hot_hits}/{hot_requests} is below 99%"
+        );
+    }
+
     #[test]
     fn scalar_front_cache_matches_full_lookup_through_collisions_and_font_changes() {
         let mut cached = Font::load(None, 16.0).unwrap();
