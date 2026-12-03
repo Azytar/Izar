@@ -23,6 +23,12 @@ per commit.
 
 ### Performance
 
+- Swapchain acquire and the frame-fence wait no longer block the reactor: they
+  use a zero timeout and a deferred frame is retried on a bounded timer, so
+  X11 and the PTY keep draining while the presentation engine holds every
+  image. On the reference Vega 3, FIFO `acquire` p50 fell from 15.6 ms to
+  0.024 ms and a 20 MB PTY flood from 4.62 s to 0.363 s (matching MAILBOX).
+  See `reports/OPERATION_IZAR_PHOTON_REPORT.md`.
 - Frame pacing no longer adds a fixed 1 ms coalescing floor; an idle request
   renders on the next pass and the `max_fps` ceiling only defers frames while a
   burst is already being served.
@@ -82,6 +88,11 @@ per commit.
 
 ### Fixed
 
+- Vulkan synchronization validation found two latent defects: the text shader's
+  `DemoteToHelperInvocation` capability was used without enabling the matching
+  device feature, and the acquired-image layout transition did not depend on
+  the `COLOR_ATTACHMENT_OUTPUT` stage where the acquire semaphore is waited.
+  Both are corrected; validation now reports zero errors.
 - Dense background shading uses integer cell indices, and curly, dotted and
   dashed underlines use integer pixel phases. Float division and `mod` could
   round across a cell boundary on some drivers, painting the neighbouring cell
