@@ -240,6 +240,14 @@ struct AtlasUploadContext<'a> {
     atlas: vk::Image,
 }
 
+/// One scissored repaint band: the pixel rectangle plus the instance range
+/// (row-major, starting at `first_instance`) that fills it.
+struct DamageBandRect {
+    rect: vk::Rect2D,
+    first_instance: u32,
+    instances: u32,
+}
+
 struct FrameDraw<'a> {
     image: vk::Image,
     view: vk::ImageView,
@@ -255,8 +263,9 @@ struct FrameDraw<'a> {
     readback: Option<vk::Buffer>,
     /// Timestamp pool and frame slot; None when profiling is disabled.
     timestamps: Option<(&'a GpuTimestamps, usize)>,
-    /// Scissored update region; None repaints the whole target.
-    damage: Option<vk::Rect2D>,
+    /// Scissored update bands; None repaints the whole target. An empty
+    /// band list preserves the target and draws nothing.
+    damage: Option<Vec<DamageBandRect>>,
     /// Layout the target is already in, so a partial update preserves pixels.
     old_layout: vk::ImageLayout,
 }
@@ -566,9 +575,8 @@ pub struct Renderer {
     gpu_profile: Option<GpuFrameTimings>,
     /// Per-swapchain-image content generations and damage (WSI path only).
     damage_journal: DamageJournal,
-    /// Row band changed by the last frame, consumed by the journal. Only the
-    /// bounding band matters, so no row list is retained between frames.
-    pending_damage: Option<DamageRows>,
+    /// Disjoint row bands changed by the last frame, consumed by the journal.
+    pending_damage: Vec<DamageRows>,
     /// Harness switch read once at construction: when the environment asks
     /// for full repaints, the damage journal is bypassed.
     damage_disabled: bool,
@@ -1148,7 +1156,17 @@ impl OffscreenRenderer {
         };
         // A partial update must load the previous contents; the first frame
         // has nothing valid to preserve and always clears.
-        let damage = self.target_valid.then_some(self.damage).flatten();
+        let damage = self
+            .target_valid
+            .then_some(self.damage)
+            .flatten()
+            .map(|rect| {
+                vec![DamageBandRect {
+                    rect,
+                    first_instance: 0,
+                    instances: count as u32,
+                }]
+            });
         let old_layout = if damage.is_some() {
             vk::ImageLayout::TRANSFER_SRC_OPTIMAL
         } else {
@@ -1376,7 +1394,7 @@ impl Renderer {
                 journal.reset(swap_image_count);
                 journal
             },
-            pending_damage: None,
+            pending_damage: Vec::new(),
             damage_disabled: damage_disabled_from_env(),
             pending_non_row_damage: false,
             last_blink: None,
@@ -1648,20 +1666,23 @@ impl Renderer {
         self.last_blink = blink;
         // A blink phase change repaints only the cursor cell; the cursor is
         // exactly one row, so a one-row band is exact.
-        let pending_damage = self.pending_damage.take();
-        let damaged_rows = if blink_changed {
+        let pending_damage = std::mem::take(&mut self.pending_damage);
+        let blink_band;
+        let damaged: &[DamageRows] = if blink_changed {
             let row = terminal.cursor().row;
-            Some(DamageRows::new(row as u32, row as u32 + 1))
+            blink_band = [DamageRows::new(row as u32, row as u32 + 1)];
+            &blink_band
         } else {
-            pending_damage
+            &pending_damage
         };
         let non_row = std::mem::take(&mut self.pending_non_row_damage);
-        self.damage_journal.advance(damaged_rows, non_row);
+        self.damage_journal.advance(damaged, non_row);
         let update = if self.damage_disabled {
             Update::Full
         } else {
             self.damage_journal.update(image_index as usize)
         };
+        let is_partial = matches!(update, Update::Partial(_));
         let update = match update {
             Update::Nothing => {
                 // The acquired image already shows this generation: present
@@ -1710,39 +1731,46 @@ impl Renderer {
                     Err(error) => return Err(format!("present frame: {error:?}")),
                 }
             }
-            Update::Partial(rows) => {
-                let top = rows.start.min(height as u32);
-                let bottom = rows.end.min(height as u32);
-                Some((
-                    vk::Rect2D {
-                        offset: vk::Offset2D {
-                            x: 0,
-                            y: (push.padding_y + top * push.cell_height as u32) as i32,
-                        },
-                        extent: vk::Extent2D {
-                            width: self.extent.width,
-                            height: ((bottom - top) * push.cell_height as u32).min(
-                                self.extent
-                                    .height
-                                    .saturating_sub(push.padding_y + top * push.cell_height as u32),
-                            ),
-                        },
-                    },
-                    vk::ImageLayout::PRESENT_SRC_KHR,
-                ))
+            Update::Partial(partial_damage) => {
+                let height_u32 = height as u32;
+                let bands: Vec<DamageBandRect> = partial_damage
+                    .bands()
+                    .iter()
+                    .filter_map(|band| {
+                        let top = band.start.min(height_u32);
+                        let bottom = band.end.min(height_u32);
+                        if bottom <= top {
+                            return None;
+                        }
+                        let y = push.padding_y + top * push.cell_height as u32;
+                        Some(DamageBandRect {
+                            rect: vk::Rect2D {
+                                offset: vk::Offset2D { x: 0, y: y as i32 },
+                                extent: vk::Extent2D {
+                                    width: self.extent.width,
+                                    height: ((bottom - top) * push.cell_height as u32)
+                                        .min(self.extent.height.saturating_sub(y)),
+                                },
+                            },
+                            first_instance: top * width as u32,
+                            instances: (bottom - top) * width as u32,
+                        })
+                    })
+                    .collect();
+                Some((bands, vk::ImageLayout::PRESENT_SRC_KHR))
             }
             Update::Full => None,
         };
         let (damage, old_layout) = match update {
-            Some((rect, layout)) => (Some(rect), layout),
+            Some((bands, layout)) => (Some(bands), layout),
             None => (None, vk::ImageLayout::UNDEFINED),
         };
-        // Rows outside the scissor keep their previous pixels. The journal
-        // only returns `Partial` for an image at most one generation behind
-        // whose band covers every row changed since, so those pixels are
-        // exactly this generation's content.
+        // Rows outside the scissored bands keep their previous pixels. The
+        // journal only returns `Partial` for an image at most one generation
+        // behind whose bands cover every row changed since, so those pixels
+        // are exactly this generation's content.
         debug_assert!(
-            damage.is_none() || update.is_some(),
+            damage.is_none() || is_partial,
             "partial redraw requires a live swapchain image"
         );
         record_frame(
@@ -2020,9 +2048,7 @@ impl Renderer {
                     self.pending_glyph_uploads.push(upload);
                 }
                 let dirty = rows_to_rebuild(height, terminal.take_dirty_rows(), grid_rebuilt);
-                self.pending_damage = dirty
-                    .first()
-                    .map(|&first| DamageRows::new(first as u32, dirty[dirty.len() - 1] as u32 + 1));
+                self.pending_damage = damage_bands(&dirty);
                 // Reused across every contextual cell of this pass: shaping
                 // context fills them without allocating per cell.
                 let mut pre_context = String::new();
@@ -3601,10 +3627,10 @@ fn record_frame(device: &Device, frame: &Frame, draw: &FrameDraw) -> Result<(), 
     }
     unsafe {
         device.cmd_begin_rendering(frame.command, &rendering);
-        if let Some(rect) = damage {
+        if let Some(bands) = damage {
             // LOAD preserves the rest of the target, but a glyph blended over
-            // its own previous pixels would accumulate alpha. Repaint the
-            // damaged rectangle from the background first; the clear is
+            // its own previous pixels would accumulate alpha. Repaint each
+            // damaged band from the background first; the clears are
             // scissored, unlike a LOAD_OP_CLEAR attachment clear.
             let attachment = [vk::ClearAttachment::default()
                 .aspect_mask(vk::ImageAspectFlags::COLOR)
@@ -3619,11 +3645,13 @@ fn record_frame(device: &Device, frame: &Frame, draw: &FrameDraw) -> Result<(), 
                         ],
                     },
                 })];
-            let rects = [vk::ClearRect::default()
-                .rect(*rect)
-                .base_array_layer(0)
-                .layer_count(1)];
-            device.cmd_clear_attachments(frame.command, &attachment, &rects);
+            for band in bands {
+                let rects = [vk::ClearRect::default()
+                    .rect(band.rect)
+                    .base_array_layer(0)
+                    .layer_count(1)];
+                device.cmd_clear_attachments(frame.command, &attachment, &rects);
+            }
         }
         device.cmd_set_viewport(
             frame.command,
@@ -3636,14 +3664,6 @@ fn record_frame(device: &Device, frame: &Frame, draw: &FrameDraw) -> Result<(), 
                 min_depth: 0.0,
                 max_depth: 1.0,
             }],
-        );
-        device.cmd_set_scissor(
-            frame.command,
-            0,
-            &[damage.unwrap_or(vk::Rect2D {
-                offset: vk::Offset2D::default(),
-                extent: *extent,
-            })],
         );
         device.cmd_bind_descriptor_sets(
             frame.command,
@@ -3660,16 +3680,51 @@ fn record_frame(device: &Device, frame: &Frame, draw: &FrameDraw) -> Result<(), 
             0,
             bytemuck::bytes_of(push),
         );
-        if draw_background.is_some() {
-            device.cmd_bind_pipeline(frame.command, vk::PipelineBindPoint::GRAPHICS, *background);
-            // Dense shading draws one quad per cell (flat attributes);
-            // sparse shading draws one quad per visible cell. Both use the
-            // full instance count: the vertex shader degenerates invisible
-            // sparse quads so they cost no fragments.
-            device.cmd_draw(frame.command, 4, *instances, 0, 0);
+        match damage {
+            None => {
+                device.cmd_set_scissor(
+                    frame.command,
+                    0,
+                    &[vk::Rect2D {
+                        offset: vk::Offset2D::default(),
+                        extent: *extent,
+                    }],
+                );
+                if draw_background.is_some() {
+                    device.cmd_bind_pipeline(
+                        frame.command,
+                        vk::PipelineBindPoint::GRAPHICS,
+                        *background,
+                    );
+                    // Dense shading draws one quad per cell (flat attributes);
+                    // sparse shading draws one quad per visible cell. Both use
+                    // the full instance count: the vertex shader degenerates
+                    // invisible sparse quads so they cost no fragments.
+                    device.cmd_draw(frame.command, 4, *instances, 0, 0);
+                }
+                device.cmd_bind_pipeline(frame.command, vk::PipelineBindPoint::GRAPHICS, *text);
+                device.cmd_draw(frame.command, 4, *instances, 0, 0);
+            }
+            Some(bands) => {
+                // One scissored draw per band, restricted to the band's own
+                // instances: `gl_InstanceIndex` includes `first_instance`,
+                // so the vertex stage also skips the undamaged rows instead
+                // of processing every cell and clipping at the rasterizer.
+                for band in bands {
+                    device.cmd_set_scissor(frame.command, 0, &[band.rect]);
+                    if draw_background.is_some() {
+                        device.cmd_bind_pipeline(
+                            frame.command,
+                            vk::PipelineBindPoint::GRAPHICS,
+                            *background,
+                        );
+                        device.cmd_draw(frame.command, 4, band.instances, 0, band.first_instance);
+                    }
+                    device.cmd_bind_pipeline(frame.command, vk::PipelineBindPoint::GRAPHICS, *text);
+                    device.cmd_draw(frame.command, 4, band.instances, 0, band.first_instance);
+                }
+            }
         }
-        device.cmd_bind_pipeline(frame.command, vk::PipelineBindPoint::GRAPHICS, *text);
-        device.cmd_draw(frame.command, 4, *instances, 0, 0);
         device.cmd_end_rendering(frame.command);
     }
     if let Some((timestamps, slot)) = timestamps {
@@ -3796,6 +3851,20 @@ fn vk_error(context: &'static str) -> impl FnOnce(vk::Result) -> String {
 /// empty even though every cached cell was just cleared, which would draw a
 /// blank grid for the rest of the process. So a stale cache forces a full
 /// rebuild from the viewport instead of relying on the changed-row set.
+/// Coalesces sorted dirty rows into disjoint bands of consecutive rows, so
+/// the damage journal records each changed span instead of one bounding band.
+fn damage_bands(rows: &[usize]) -> Vec<DamageRows> {
+    let mut bands: Vec<DamageRows> = Vec::new();
+    for &row in rows {
+        let row = row as u32;
+        match bands.last_mut() {
+            Some(last) if last.end == row => last.end = row + 1,
+            _ => bands.push(DamageRows::new(row, row + 1)),
+        }
+    }
+    bands
+}
+
 pub(crate) fn rows_to_rebuild(height: usize, dirty: Vec<usize>, cache_invalid: bool) -> Vec<usize> {
     if cache_invalid {
         (0..height).collect()
