@@ -1,3 +1,4 @@
+use crate::grapheme::Grapheme;
 use std::collections::VecDeque;
 use std::ops::Range;
 
@@ -223,7 +224,7 @@ impl<T> Sidecar<T> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Row {
     cells: Box<[Cell]>,
-    graphemes: Sidecar<String>,
+    graphemes: Sidecar<Grapheme>,
     hyperlinks: Sidecar<u32>,
     underline_colors: Sidecar<u32>,
     wrapped: bool,
@@ -278,12 +279,13 @@ impl Row {
         }
         self.graphemes
             .get(column)
-            .cloned()
+            .map(Grapheme::as_str)
+            .map(str::to_owned)
             .or_else(|| char::from_u32(cell.content).map(|ch| ch.to_string()))
     }
 
     pub fn stored_grapheme_at(&self, column: usize) -> Option<&str> {
-        self.graphemes.get(column).map(String::as_str)
+        self.graphemes.get(column).map(Grapheme::as_str)
     }
 
     /// Whether this row continues the logical line from its preceding row.
@@ -571,13 +573,13 @@ impl Grid {
         }
         let row = self.row(row)?;
         if let Some(text) = row.graphemes.get(column) {
-            return Some(text.clone());
+            return Some(text.as_str().to_owned());
         }
         char::from_u32(cell.content).map(|ch| ch.to_string())
     }
 
     pub fn stored_grapheme(&self, row: usize, column: usize) -> Option<&str> {
-        self.row(row)?.graphemes.get(column).map(String::as_str)
+        self.row(row)?.graphemes.get(column).map(Grapheme::as_str)
     }
 
     /// Retains a validated extension whose leading scalar and cell width did
@@ -588,7 +590,9 @@ impl Grid {
             text.chars().next().map(u32::from),
             Some(target.cells[column].content)
         );
-        target.graphemes.set(column, Some(text));
+        target
+            .graphemes
+            .set(column, Some(Grapheme::from_str(&text)));
         target.dirty = true;
     }
 
@@ -604,7 +608,9 @@ impl Grid {
             let mut text = String::with_capacity(base.len_utf8() + ch.len_utf8());
             text.push(base);
             text.push(ch);
-            target.graphemes.set(column, Some(text));
+            target
+                .graphemes
+                .set(column, Some(Grapheme::from_str(&text)));
             target.dirty = true;
         }
     }
@@ -665,7 +671,7 @@ impl Grid {
             flags: cell.flags().without_wide().bits(),
             ..cell
         };
-        target.graphemes.set(column, multi_scalar_grapheme(text));
+        target.graphemes.set(column, Grapheme::new(text));
         target.hyperlinks.set(column, None);
         target.underline_colors.set(column, None);
         target.dirty = true;
@@ -731,7 +737,9 @@ impl Grid {
         target.clear_wide_edges(column, column + 2);
         target.cells[column] = leading;
         target.cells[column + 1] = spacer;
-        target.graphemes.set(column, grapheme);
+        target
+            .graphemes
+            .set(column, grapheme.as_deref().map(Grapheme::from_str));
         target.graphemes.set(column + 1, None);
         target.hyperlinks.set(column, None);
         target.underline_colors.set(column, None);
@@ -930,7 +938,7 @@ impl Grid {
                     let end = written.bytes - chars.as_str().len();
                     target.graphemes.set(
                         column - 1,
-                        Some(text[end - ch.len_utf8() - 1..end].to_owned()),
+                        Some(Grapheme::from_str(&text[end - ch.len_utf8() - 1..end])),
                     );
                     continue;
                 }
@@ -1464,7 +1472,7 @@ impl Grid {
                     (0..used).map(move |column| {
                         (
                             row.cells[column],
-                            row.graphemes.get(column).map(String::as_str),
+                            row.graphemes.get(column).map(Grapheme::as_str),
                             row.hyperlinks.get(column).copied(),
                             row.underline_colors.get(column).copied(),
                         )
@@ -1499,7 +1507,7 @@ impl Grid {
                                 cell.bg,
                                 cell.flags().without_wide(),
                             );
-                            row.graphemes.set(0, Some("\u{fffd}".to_owned()));
+                            row.graphemes.set(0, Some(Grapheme::from_str("\u{fffd}")));
                             row.underline_colors.set(0, underline_color);
                             if cursor_position
                                 .is_some_and(|pos| (offset..offset + 2).contains(&pos))
@@ -1516,7 +1524,7 @@ impl Grid {
                             break;
                         }
                         row.cells[column] = cell;
-                        row.graphemes.set(column, grapheme.map(str::to_owned));
+                        row.graphemes.set(column, grapheme.map(Grapheme::from_str));
                         row.hyperlinks.set(column, hyperlink);
                         row.underline_colors.set(column, underline_color);
                         line.next();
@@ -1534,7 +1542,7 @@ impl Grid {
                         column += 2;
                     } else {
                         row.cells[column] = cell;
-                        row.graphemes.set(column, grapheme.map(str::to_owned));
+                        row.graphemes.set(column, grapheme.map(Grapheme::from_str));
                         row.hyperlinks.set(column, hyperlink);
                         row.underline_colors.set(column, underline_color);
                         if cursor_position == Some(offset) {
@@ -1549,7 +1557,7 @@ impl Grid {
                     let (cell, grapheme, hyperlink, underline_color) =
                         *line.peek().expect("remaining logical cell");
                     row.cells[0] = cell;
-                    row.graphemes.set(0, grapheme.map(str::to_owned));
+                    row.graphemes.set(0, grapheme.map(Grapheme::from_str));
                     row.hyperlinks.set(0, hyperlink);
                     row.underline_colors.set(0, underline_color);
                     line.next();
@@ -1770,7 +1778,7 @@ fn repair_wide_pairs(cells: &mut [Cell]) {
     }
 }
 
-fn clear_orphan_graphemes(cells: &[Cell], graphemes: &mut Sidecar<String>) {
+fn clear_orphan_graphemes(cells: &[Cell], graphemes: &mut Sidecar<Grapheme>) {
     for (cell, text) in cells.iter().zip(&mut graphemes.0) {
         if cell.content == 0 {
             *text = None;

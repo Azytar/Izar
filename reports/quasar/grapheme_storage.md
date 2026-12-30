@@ -45,9 +45,32 @@ A 22-byte inline variant would also cover most emoji ZWJ sequences.
 | grapheme-heavy | <= 60 MiB | 53 MiB (already met on reproduction) |
 | advanced | <= 40 MiB | 27 MiB with inline storage (probe) |
 
-## Not yet done
+## Integrated
 
-The probe is not integrated: `Sidecar<String>` is used by reflow,
-selection, clipboard and shaping, so the integration needs differential
-tests for graphemes, clipboard, selection, reflow and row teardown before
-it can land. Cell stays 16 B either way.
+`crates/aura-core/src/grapheme.rs` stores clusters inline (up to 22 bytes)
+in a 24-byte `Option` slot (`size_of`/`align_of` asserted in a unit test)
+and spills longer ones to a boxed string. `Sidecar<String>` became
+`Sidecar<Grapheme>`; the public accessors still return `&str`/`String`.
+Cell stays 16 B.
+
+Measured after integration (`grapheme_memory`, same corpus):
+
+| history content | RSS |
+| --- | ---: |
+| plain ASCII | 19 MiB (unchanged) |
+| every cell `e`+U+0301 | **34 MiB** (was 53 MiB) |
+
+Differential suite `crates/aura-core/tests/grapheme_storage.rs`: clusters at
+every storage boundary (1..48 bytes, including a boundary inside a UTF-8
+sequence), emoji ZWJ families, regional indicators, tag sequences, Indic
+clusters, whole vs byte-by-byte input, cells, stored clusters, selection
+text, reflow at five widths, resize, scrollback eviction, scroll view and
+row teardown. All pass.
+
+Unicode workloads (`cargo bench -p aura-core --bench workloads`),
+HYPERNOVA 4779c0a vs HEAD on the same host: ASCII unchanged; Unicode with
+history 62.8 ms -> 28.6 ms; Unicode links with history 62.8 ms -> 32.1 ms;
+Unicode without history 21.5 -> 22.0 ms (within noise). The history win is
+observed, not yet attributed by profile.
+
+Targets: `<= 40 MiB` met (34 MiB); `<= 30 MiB` aspirational not met.
