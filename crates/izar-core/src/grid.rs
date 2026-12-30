@@ -118,7 +118,7 @@ pub(crate) struct TextWrite {
     pub last_char: char,
 }
 
-/// Canonical metadata prefix: trailing empty entries never retain storage.
+/// Canonical metadata prefix: the last entry, if any, is occupied.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Sidecar<T>(Vec<Option<T>>);
 
@@ -685,7 +685,12 @@ impl Grid {
             let physical = self.physical_row(row).expect("visible row");
             // Transfer owned cells and metadata into history. Once full,
             // recycle the evicted row instead of allocating and cloning it.
-            let retained = std::mem::replace(&mut self.rows[physical], replacement);
+            let mut retained = std::mem::replace(&mut self.rows[physical], replacement);
+            // A recycled row can retain scratch space while visible, but a
+            // plain row must never carry that allocation into history.
+            if retained.graphemes.is_empty() {
+                retained.graphemes.clear();
+            }
             self.scrollback.push_back(retained);
         }
         // The offset is relative to the live screen. Eviction changes the
@@ -1369,7 +1374,13 @@ impl Grid {
             flags: 0,
             ..blank
         });
-        row.graphemes.clear();
+        // Reuse a grapheme buffer for one more screenful of output. A
+        // second reset without a new cluster releases it even with no history.
+        if row.graphemes.is_empty() {
+            row.graphemes.clear();
+        } else {
+            row.graphemes.0.clear();
+        }
         row.hyperlinks.clear();
         row.underline_colors.clear();
         row.wrapped = false;
@@ -1441,6 +1452,12 @@ impl Grid {
         }
         validate_dimensions(new_width, new_height)?;
 
+        // Resizing may move visible rows into history without scrolling.
+        for row in &mut self.rows {
+            if row.graphemes.is_empty() {
+                row.graphemes.clear();
+            }
+        }
         if self.resize_fitting_rows(new_width, new_height) {
             return Ok(());
         }
@@ -2194,6 +2211,30 @@ mod tests {
             grid.rows[0].underline_color_at(2),
             grid.rows[0].underline_color_at(3)
         );
+    }
+
+    #[test]
+    fn recycled_grapheme_storage_is_reused_but_never_retained_by_plain_history() {
+        let mut grid = grid(8, 1);
+        grid.set_scrollback_limit(1);
+        grid.set_grapheme(0, 3, "e\u{301}", Cell::EMPTY);
+        let buffer = grid.rows[0].graphemes.0.as_ptr();
+        grid.scroll_up_recording(1);
+        grid.scroll_up_recording(1);
+        assert_eq!(grid.stored_grapheme(0, 3), None);
+        grid.set_grapheme(0, 2, "o\u{308}", Cell::EMPTY);
+        assert_eq!(grid.rows[0].graphemes.0.as_ptr(), buffer);
+        grid.scroll_up_recording(1);
+        grid.scroll_up_recording(1);
+        grid.set_cell(0, 1, cell('x'));
+        grid.scroll_up_recording(1);
+        assert_eq!(grid.scrollback[0].graphemes.0.capacity(), 0);
+
+        grid.set_scrollback_limit(0);
+        grid.set_grapheme(0, 1, "e\u{301}", Cell::EMPTY);
+        grid.scroll_up_recording(1);
+        grid.scroll_up_recording(1);
+        assert_eq!(grid.rows[0].graphemes.0.capacity(), 0);
     }
 
     #[test]
