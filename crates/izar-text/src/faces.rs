@@ -3,42 +3,50 @@ use std::path::{Path, PathBuf};
 
 use swash::FontRef;
 
-use super::{FaceData, Font, normalize_name, search_font_dir};
+use super::{FaceData, FaceSource, Font, normalize_name, search_font_dir};
 
-pub(super) fn load(path: &Path) -> Result<FaceData, String> {
+pub(super) fn load_at(path: &Path, index: usize) -> Result<FaceData, String> {
     let bytes =
         fs::read(path).map_err(|error| format!("cannot read {}: {error}", path.display()))?;
-    FontRef::from_index(&bytes, 0).ok_or_else(|| format!("invalid font: {}", path.display()))?;
-    Ok(FaceData { bytes, index: 0 })
+    FontRef::from_index(&bytes, index)
+        .ok_or_else(|| format!("invalid font: {}", path.display()))?;
+    Ok(FaceData { bytes, index })
 }
 
-pub(super) fn style_path(family: &str, style: &str) -> Option<PathBuf> {
+pub(super) fn style_source(family: &str, style: &str) -> Option<FaceSource> {
     if Path::new(family).is_file() {
-        return Some(PathBuf::from(family));
+        return Some((PathBuf::from(family), 0));
     }
-    if let Some(path) = Font::resolve_family_path(family)
-        && style_attributes_match(&path, style)
+    if let Some((path, index)) = Font::resolve_family_face(family)
+        && style_attributes_match(&path, index, style)
     {
-        return Some(path);
+        return Some((path, index));
     }
-    for style in [
+    // A full face name such as "Liberation Mono Bold" can otherwise
+    // resolve to an unrelated substitute when treated as a family.
+    let family = family
+        .strip_suffix(style)
+        .and_then(|base| base.strip_suffix(' '))
+        .filter(|base| !base.is_empty())
+        .unwrap_or(family);
+    for candidate in [
         style.to_owned(),
         style
             .replace("Italic", "Oblique")
             .replace("italic", "oblique"),
     ] {
-        if let Some(path) = Font::resolve_family_path(&format!("{family} {style}"))
-            && named_style_matches(&path, family, &style)
+        // Fontconfig accepts a separate style. A match can still be Regular
+        // when only the Oblique spelling is available, so verify the face.
+        if let Some((path, index)) = super::fc_find_family(family, Some(&candidate))
+            && style_attributes_match(&path, index, style)
         {
-            return Some(path);
+            return Some((path, index));
         }
-    }
-    // Fontconfig knows the family's real style faces wherever they live;
-    // accept its answer only when the face actually carries the style.
-    if let Some((path, _)) = super::fc_find_family(family, Some(style))
-        && style_attributes_match(&path, style)
-    {
-        return Some(path);
+        if let Some((path, 0)) = Font::resolve_family_face(&format!("{family} {candidate}"))
+            && named_style_matches(&path, family, &candidate)
+        {
+            return Some((path, 0));
+        }
     }
     None
 }
@@ -79,13 +87,13 @@ fn named_style_matches(path: &Path, family: &str, style: &str) -> bool {
         normalize_name(&style.to_lowercase()).as_str(),
         "regular" | "bold" | "italic" | "oblique" | "bolditalic" | "boldoblique"
     ) {
-        style_attributes_match(path, style)
+        style_attributes_match(path, 0, style)
     } else {
         true
     }
 }
 
-fn style_attributes_match(path: &Path, style: &str) -> bool {
+fn style_attributes_match(path: &Path, index: usize, style: &str) -> bool {
     let expected = match normalize_name(&style.to_lowercase()).as_str() {
         "regular" => (false, false),
         "bold" => (true, false),
@@ -93,7 +101,7 @@ fn style_attributes_match(path: &Path, style: &str) -> bool {
         "bolditalic" | "boldoblique" => (true, true),
         _ => return false,
     };
-    let Ok(face) = load(path) else {
+    let Ok(face) = load_at(path, index) else {
         return false;
     };
     let attributes = FontRef::from_index(&face.bytes, face.index)
@@ -116,7 +124,7 @@ pub(super) fn load_styles(path: &Path) -> [Option<FaceData>; 3] {
         };
         names.iter().find_map(|style| {
             let path = search_font_dir(parent, &format!("{family}{style}"))?;
-            let face = load(&path).ok()?;
+            let face = load_at(&path, 0).ok()?;
             let attributes = FontRef::from_index(&face.bytes, face.index)?.attributes();
             let bold = attributes.weight().0 >= 600;
             let italic = attributes.style() != swash::Style::Normal;

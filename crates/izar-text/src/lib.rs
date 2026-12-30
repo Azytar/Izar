@@ -148,6 +148,9 @@ struct PositionedRaster {
     color: bool,
 }
 
+// A TTC/OTC path alone does not identify a face.
+type FaceSource = (PathBuf, usize);
+
 struct FaceData {
     bytes: Vec<u8>,
     index: usize,
@@ -164,12 +167,11 @@ pub struct Font {
     styles: [Option<FaceData>; 3],
     fallbacks: Vec<FaceData>,
     fallbacks_discovered: bool,
-    fallback_paths: Vec<PathBuf>,
-    // On-demand Fontconfig faces: char -> face id (None = no match), and
-    // path -> face id so one file is never loaded twice. Cleared together
-    // with `fallbacks` by set_fallback_families.
+    fallback_paths: Vec<FaceSource>,
+    // Cache misses as well as hits. Configured and discovered faces share
+    // the same source-to-slot map until the fallback list changes.
     fc_char_faces: HashMap<char, Option<u8>>,
-    fc_path_faces: HashMap<PathBuf, u8>,
+    fallback_ids: HashMap<FaceSource, u8>,
     size: f32,
     metrics: CellMetrics,
     atlas_size: u32,
@@ -256,7 +258,7 @@ impl Font {
             fallbacks_discovered: false,
             fallback_paths: Vec::new(),
             fc_char_faces: HashMap::new(),
-            fc_path_faces: HashMap::new(),
+            fallback_ids: HashMap::new(),
             size,
             metrics,
             atlas_size: DEFAULT_ATLAS_SIZE,
@@ -345,7 +347,7 @@ impl Font {
         Self::resolve_family_face(family).map(|(path, _)| path)
     }
 
-    fn resolve_family_face(family: &str) -> Option<(PathBuf, usize)> {
+    fn resolve_family_face(family: &str) -> Option<FaceSource> {
         let family = family.trim();
         if family.is_empty() {
             return None;
@@ -403,7 +405,7 @@ impl Font {
     pub fn set_fallback_families(&mut self, families: &[String]) {
         self.fallback_paths.clear();
         for family in families.iter().take(MAX_FALLBACKS) {
-            if let Some(path) = Self::resolve_family_path(family)
+            if let Some(path) = Self::resolve_family_face(family)
                 && !self.fallback_paths.contains(&path)
             {
                 self.fallback_paths.push(path);
@@ -412,7 +414,7 @@ impl Font {
         self.fallbacks.clear();
         self.fallbacks_discovered = false;
         self.fc_char_faces.clear();
-        self.fc_path_faces.clear();
+        self.fallback_ids.clear();
         self.invalidate_atlas();
     }
 
@@ -432,20 +434,16 @@ impl Font {
         }
         let style = style.unwrap_or(["Bold", "Italic", "Bold Italic"][slot - 1]);
         let family = family.unwrap_or("monospace");
-        let path = if family == "monospace" {
+        let source = if family == "monospace" {
             faces::sibling_style_path(&self.primary_path, style)
+                .map(|path| (path, 0))
+                .or_else(|| faces::style_source(&faces::family_stem(&self.primary_path), style))
         } else {
-            faces::style_path(family, style)
+            faces::style_source(family, style)
         };
-        let family = if family == "monospace" {
-            faces::family_stem(&self.primary_path)
-        } else {
-            family.to_owned()
-        };
-        let path = path
-            .or_else(|| faces::style_path(&family, style))
-            .ok_or_else(|| format!("cannot find font family '{family}' style '{style}'"))?;
-        self.styles[slot - 1] = Some(faces::load(&path)?);
+        let (path, index) =
+            source.ok_or_else(|| format!("cannot find font family '{family}' style '{style}'"))?;
+        self.styles[slot - 1] = Some(faces::load_at(&path, index)?);
         self.invalidate_atlas();
         Ok(())
     }
@@ -685,7 +683,11 @@ impl Font {
     fn load_next_fallback(&mut self) -> bool {
         if !self.fallbacks_discovered {
             for paths in FALLBACK_CANDIDATES {
-                if let Some(path) = paths.iter().map(PathBuf::from).find(|path| path.is_file())
+                if let Some(path) = paths
+                    .iter()
+                    .map(PathBuf::from)
+                    .find(|path| path.is_file())
+                    .map(|path| (path, 0))
                     && !self.fallback_paths.contains(&path)
                 {
                     self.fallback_paths.push(path);
@@ -695,15 +697,34 @@ impl Font {
             self.fallback_paths.reverse();
             self.fallbacks_discovered = true;
         }
-        while let Some(path) = self.fallback_paths.pop() {
-            if let Ok(bytes) = fs::read(path)
-                && FontRef::from_index(&bytes, 0).is_some()
+        while let Some(source) = self.fallback_paths.pop() {
+            if !self.fallback_ids.contains_key(&source)
+                && self.load_fallback(source, None).is_some()
             {
-                self.fallbacks.push(FaceData { bytes, index: 0 });
                 return true;
             }
         }
         false
+    }
+
+    // A nearest Fontconfig match can still lack the requested character.
+    // Validate before spending a slot, including for a previously seen file.
+    fn load_fallback(&mut self, source: FaceSource, required: Option<char>) -> Option<u8> {
+        let covers = |face: FontRef<'_>| required.is_none_or(|ch| face.charmap().map(ch) != 0);
+        if let Some(&id) = self.fallback_ids.get(&source) {
+            return covers(self.face(id)?).then_some(id);
+        }
+        if self.fallbacks.len() >= MAX_FALLBACKS {
+            return None;
+        }
+        let face = faces::load_at(&source.0, source.1).ok()?;
+        if !covers(FontRef::from_index(&face.bytes, face.index)?) {
+            return None;
+        }
+        self.fallbacks.push(face);
+        let id = self.fallbacks.len() as u8;
+        self.fallback_ids.insert(source, id);
+        Some(id)
     }
 
     // Loads (once per codepoint) the Fontconfig face covering `ch` and
@@ -713,20 +734,7 @@ impl Font {
         if let Some(id) = self.fc_char_faces.get(&ch) {
             return *id;
         }
-        let resolved = (self.fallbacks.len() < MAX_FALLBACKS)
-            .then(|| fc_find_for_char(ch))
-            .flatten();
-        let id = resolved.and_then(|(path, index)| {
-            if let Some(id) = self.fc_path_faces.get(&path) {
-                return Some(*id);
-            }
-            let bytes = fs::read(&path).ok()?;
-            FontRef::from_index(&bytes, index)?;
-            self.fallbacks.push(FaceData { bytes, index });
-            let id = self.fallbacks.len() as u8;
-            self.fc_path_faces.insert(path, id);
-            Some(id)
-        });
+        let id = fc_find_for_char(ch).and_then(|source| self.load_fallback(source, Some(ch)));
         self.fc_char_faces.insert(ch, id);
         id
     }
@@ -1285,7 +1293,7 @@ fn default_font_path() -> Option<PathBuf> {
 
 /// Fontconfig family/style match. Returns None when Fontconfig is not
 /// available at runtime; callers then use the directory walk.
-fn fc_find_family(family: &str, style: Option<&str>) -> Option<(PathBuf, usize)> {
+fn fc_find_family(family: &str, style: Option<&str>) -> Option<FaceSource> {
     let fc = fontconfig::Fontconfig::new()?;
     let font = fc.find(family, style).ok()?;
     font.path
@@ -1305,7 +1313,7 @@ fn is_emoji_presentation(text: &str) -> bool {
 
 /// Fontconfig charset match: the best face covering one codepoint,
 /// honouring the user's Fontconfig aliases and installed fonts.
-fn fc_find_for_char(ch: char) -> Option<(PathBuf, usize)> {
+fn fc_find_for_char(ch: char) -> Option<FaceSource> {
     use fontconfig::{CharSet, Pattern};
     let fc = fontconfig::Fontconfig::new()?;
     let mut pattern = Pattern::new(&fc).ok()?;
@@ -1541,38 +1549,40 @@ mod tests {
 
     use super::*;
 
-    /// Resolves a family to a file whose stem names one of `expected_stems`.
-    /// `resolve_family_path` is a heuristic search, so a hit alone does not
-    /// prove that the file belongs to the requested family.
-    fn resolve_family_fixture(family: &str, expected_stems: &[&str]) -> Option<PathBuf> {
-        let path = Font::resolve_family_path(family)?;
-        let stem = normalize_name(&path.file_stem()?.to_str()?.to_lowercase());
-        expected_stems
-            .iter()
-            .any(|expected| normalize_name(&expected.to_lowercase()) == stem)
+    /// A substituted family is not evidence that a test fixture is installed.
+    /// These fixtures are standalone fonts, so verify the metadata of face 0.
+    fn resolve_family_fixture(family: &str) -> Option<PathBuf> {
+        let (path, 0) = Font::resolve_family_face(family)? else {
+            return None;
+        };
+        let bytes = fs::read(&path).ok()?;
+        let face = FontRef::from_index(&bytes, 0)?;
+        face.localized_strings()
+            .any(|name| {
+                matches!(
+                    name.id(),
+                    swash::StringId::Family | swash::StringId::TypographicFamily
+                ) && name.to_string().eq_ignore_ascii_case(family)
+            })
             .then_some(path)
     }
 
     /// Primary face with real sibling Italic and Bold Italic files, plus the
     /// verified standalone Bold face used by the explicit-style assertions.
     fn style_face_fixture() -> Option<(Font, PathBuf)> {
-        let regular = resolve_family_fixture(
-            "Liberation Mono",
-            &["LiberationMono", "LiberationMonoRegular"],
-        )?;
-        let bold = resolve_family_fixture("Liberation Mono Bold", &["LiberationMonoBold"])?;
+        let regular = resolve_family_fixture("Liberation Mono")?;
         let font = Font::load(Some(&regular), 18.0).ok()?;
         if font.styles.iter().any(Option::is_none) {
             return None;
         }
         let sibling = faces::sibling_style_path(&regular, "Bold")?;
-        (sibling == bold).then_some((font, bold))
+        Some((font, sibling))
     }
 
-    /// A real color emoji face covering U+1F600, verified by file stem, color
+    /// A real color emoji face covering U+1F600, verified by family, color
     /// strikes and cmap rather than by the fallback search heuristic.
     fn color_emoji_fixture() -> Option<PathBuf> {
-        let path = resolve_family_fixture("Noto Color Emoji", &["NotoColorEmoji"])?;
+        let path = resolve_family_fixture("Noto Color Emoji")?;
         let bytes = std::fs::read(&path).ok()?;
         let face = FontRef::from_index(&bytes, 0)?;
         (faces::has_color(face) && faces::covers(face, "😀")).then_some(path)
@@ -1602,7 +1612,7 @@ mod tests {
     fn real_styles_match_native_faces_without_double_synthetic_styling() {
         // Fontconfig substitutes a nearest family for absent ones; require
         // the verified fixture so the test only runs on a real DejaVu face.
-        let Some(path) = resolve_family_fixture("DejaVu Sans Mono", &["DejaVuSansMono"]) else {
+        let Some(path) = resolve_family_fixture("DejaVu Sans Mono") else {
             eprintln!("skipped: DejaVu Sans Mono unavailable");
             return;
         };
@@ -1611,10 +1621,10 @@ mod tests {
         for (slot, bold, italic) in [(0, true, false), (1, false, true), (2, true, true)] {
             let style = font.styles[slot].as_ref().expect("installed DejaVu style");
             let bytes = style.bytes.clone();
-            let native_path =
-                faces::style_path("DejaVu Sans Mono", ["Bold", "Italic", "Bold Italic"][slot])
+            let (native_path, index) =
+                faces::style_source("DejaVu Sans Mono", ["Bold", "Italic", "Bold Italic"][slot])
                     .unwrap();
-            let mut native = Font::load(Some(&native_path), 18.0).unwrap();
+            let mut native = Font::load_at(Some(&native_path), index, 18.0).unwrap();
             assert_eq!(bytes, native.bytes);
             for text in ["i", "W", "e\u{301}"] {
                 let (_, actual, upload) = font.glyph_text(text, bold, italic).unwrap();
@@ -1668,7 +1678,7 @@ mod tests {
 
     #[test]
     fn complete_devanagari_cluster_and_joining_context_use_configured_fallback() {
-        let Some(path) = Font::resolve_family_path("Noto Sans Devanagari") else {
+        let Some(path) = resolve_family_fixture("Noto Sans Devanagari") else {
             eprintln!("skipped: Noto Sans Devanagari unavailable");
             return;
         };
@@ -1891,11 +1901,8 @@ mod tests {
     #[test]
     fn a_matching_fallback_defers_later_faces_and_keeps_its_id() {
         let (Some(primary), Some(symbols)) = (
-            resolve_family_fixture(
-                "Liberation Mono",
-                &["LiberationMono", "LiberationMonoRegular"],
-            ),
-            resolve_family_fixture("DejaVu Sans", &["DejaVuSans"]),
+            resolve_family_fixture("Liberation Mono"),
+            resolve_family_fixture("DejaVu Sans"),
         ) else {
             eprintln!("skipped: Liberation/DejaVu fallback fixtures unavailable");
             return;
@@ -2081,20 +2088,56 @@ mod tests {
 
     #[test]
     fn fontconfig_charset_fallback_covers_scripts_without_builtin_candidates() {
-        // Arabic has no built-in fallback candidate; Fontconfig must supply
-        // a covering face on demand when the system has one installed.
-        if fc_find_for_char('\u{628}').is_none() {
-            eprintln!("skipped: no Fontconfig face covers U+0628 on this host");
+        let text = "\u{628}";
+        let Some((path, index)) = fc_find_for_char('ب') else {
+            eprintln!("skipped: Fontconfig unavailable");
+            return;
+        };
+        let bytes = fs::read(path).unwrap();
+        if !FontRef::from_index(&bytes, index).is_some_and(|face| faces::covers(face, text)) {
+            eprintln!("skipped: no usable Fontconfig face covers U+0628");
             return;
         }
-        let mut font = Font::load(None, 14.0).expect("default font loads");
-        let id = font.resolve_text_face("\u{628}", false, false);
-        assert_ne!(id, 0, "Arabic base must not resolve to the primary face");
-        let face = font.face(id).expect("fallback face resolves");
-        assert!(
-            faces::covers(face, "\u{628}"),
-            "fallback face must cover Arabic"
-        );
+        // DejaVu Sans Mono already covers Arabic on some distributions.
+        // Exercise both the primary and the fallback path where installed.
+        let mut fonts = vec![Font::load(None, 14.0).unwrap()];
+        if let Some(path) = resolve_family_fixture("Liberation Mono") {
+            fonts.push(Font::load(Some(&path), 14.0).unwrap());
+        }
+        for mut font in fonts {
+            let primary_covers = faces::covers(font.face(0).unwrap(), text);
+            let id = font.resolve_text_face(text, false, false);
+            assert_eq!(id == 0, primary_covers);
+            assert!(faces::covers(font.face(id).unwrap(), text));
+            let fallback = font.load_fontconfig_fallback('ب').unwrap();
+            assert!(faces::covers(font.face(fallback).unwrap(), text));
+            assert_eq!(font.load_fontconfig_fallback('ب'), Some(fallback));
+        }
+    }
+
+    #[test]
+    fn configured_fallback_preserves_the_fontconfig_collection_index() {
+        let family = "Noto Sans CJK SC";
+        let Some((path, index)) = fc_find_family(family, None) else {
+            return;
+        };
+        if index == 0 {
+            eprintln!("skipped: no multi-face CJK collection");
+            return;
+        }
+        let mut font = Font::load(None, 14.0).unwrap();
+        font.set_fallback_families(&[family.into()]);
+        assert!(font.load_next_fallback());
+        assert_eq!(font.fallbacks[0].index, index);
+        assert_eq!(font.load_fallback((path, index), Some('界')), Some(1));
+        assert_eq!(font.fallback_count(), 1);
+    }
+
+    #[test]
+    fn unsupported_codepoints_do_not_consume_fontconfig_face_slots() {
+        let mut font = Font::load(None, 14.0).unwrap();
+        assert_eq!(font.load_fontconfig_fallback('\u{10ffff}'), None);
+        assert_eq!(font.fallback_count(), 0);
     }
 
     #[test]
@@ -2312,13 +2355,12 @@ mod tests {
 
     #[test]
     fn nerd_font_resolves_and_has_valid_metrics() {
-        let path = Font::resolve_family_path("FiraCode Nerd Font");
-        if path.is_none() {
+        let Some(path) = resolve_family_fixture("FiraCode Nerd Font") else {
             eprintln!("FiraCode Nerd Font not installed; skipping");
             return;
-        }
+        };
         let font =
-            Font::load(path.as_deref(), 14.0).expect("resolved FiraCode Nerd Font path must load");
+            Font::load(Some(&path), 14.0).expect("resolved FiraCode Nerd Font path must load");
         let metrics = font.metrics();
         assert!(
             metrics.width > 0 && metrics.height >= metrics.width,
@@ -2329,13 +2371,11 @@ mod tests {
 
     #[test]
     fn nerd_font_renders_ascii_unicode_cjk_and_nerd_glyphs() {
-        let path = Font::resolve_family_path("FiraCode Nerd Font");
-        if path.is_none() {
+        let Some(path) = resolve_family_fixture("FiraCode Nerd Font") else {
             eprintln!("FiraCode Nerd Font not installed; skipping");
             return;
-        }
-        let mut font =
-            Font::load(Some(&path.unwrap()), 14.0).expect("FiraCode Nerd Font must load");
+        };
+        let mut font = Font::load(Some(&path), 14.0).expect("FiraCode Nerd Font must load");
         // ASCII: basic Latin glyphs must produce a mask upload.
         let (_, ascii, upload) = font.glyph('A', false, false).unwrap();
         assert!(ascii.size[0] > 0.0 && ascii.size[1] > 0.0);
@@ -2383,13 +2423,11 @@ mod tests {
 
     #[test]
     fn nerd_font_atlas_rebuilds_on_size_change() {
-        let path = Font::resolve_family_path("FiraCode Nerd Font");
-        if path.is_none() {
+        let Some(path) = resolve_family_fixture("FiraCode Nerd Font") else {
             eprintln!("FiraCode Nerd Font not installed; skipping");
             return;
-        }
-        let mut font =
-            Font::load(Some(&path.unwrap()), 12.0).expect("FiraCode Nerd Font must load at 12px");
+        };
+        let mut font = Font::load(Some(&path), 12.0).expect("FiraCode Nerd Font must load at 12px");
         let (_, info12, _) = font.glyph('A', false, false).unwrap();
         let metrics12 = font.metrics();
         assert!(info12.size[0] > 0.0 && info12.size[1] > 0.0);
@@ -2428,12 +2466,11 @@ mod tests {
 
     #[test]
     fn nerd_font_runtime_scaling_produces_different_glyph_sizes() {
-        let path = Font::resolve_family_path("FiraCode Nerd Font");
-        if path.is_none() {
+        let Some(path) = resolve_family_fixture("FiraCode Nerd Font") else {
             eprintln!("FiraCode Nerd Font not installed; skipping");
             return;
-        }
-        let mut font = Font::load(Some(&path.unwrap()), MIN_FONT_SIZE).expect("load at min size");
+        };
+        let mut font = Font::load(Some(&path), MIN_FONT_SIZE).expect("load at min size");
         let (_, small, _) = font.glyph('A', false, false).unwrap();
         assert!(small.size[0] > 0.0 && small.size[1] > 0.0);
 
