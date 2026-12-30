@@ -207,6 +207,47 @@ with open(os.environ["IZAR_TEST_KEYS"], "wb", buffering=0) as output:
             assert app.wait(timeout=8) == 0
             assert all(not Path(f"/proc/{pid.decode()}").exists() for pid in child_ids), "shell was not reaped"
             print("PASS: SIGTERM closes the PTY and reaps its shell")
+            # A child can temporarily redirect all three streams away from
+            # its controlling terminal. A persistent HUP must not spin epoll.
+            detached = root / "detached"
+            resume = root / "resume"
+            helper.write_text(f'''#!{sys.executable}
+import os, time
+from pathlib import Path
+for stream in range(3):
+    os.close(stream)
+Path({str(detached)!r}).touch()
+deadline = time.monotonic() + 15
+while not Path({str(resume)!r}).exists():
+    if time.monotonic() > deadline:
+        raise SystemExit(1)
+    time.sleep(0.02)
+with open("/dev/tty", "wb") as tty:
+    tty.write(b"x" * (320 * 1024))
+    tty.write(b"\\x1b]0;PTY_REOPENED\\a")
+time.sleep(15)
+''')
+            reconnect = subprocess.Popen([binary], env=environment, stdout=log, stderr=log)
+            processes.append(reconnect)
+            window = window_for(reconnect)
+            wait_for(detached.exists, "child did not detach its streams")
+            # Count only the reactor thread, excluding Vulkan worker threads.
+            stat = Path(f"/proc/{reconnect.pid}/task/{reconnect.pid}/stat")
+
+            def cpu_ticks():
+                fields = stat.read_text().rsplit(")", 1)[1].split()
+                return int(fields[11]) + int(fields[12])
+
+            time.sleep(0.4)
+            before = cpu_ticks()
+            time.sleep(0.8)
+            assert cpu_ticks() - before < os.sysconf("SC_CLK_TCK") * 0.4, "busy loop after PTY hangup"
+            resume.touch()
+            wait_for(lambda: run("xdotool", "getwindowname", window).strip() == b"PTY_REOPENED",
+                     "lost PTY output after reopening /dev/tty")
+            reconnect.terminate()
+            assert reconnect.wait(timeout=8) == 0
+            print("PASS: idle PTY hangup and output after reopening /dev/tty")
             environment["SHELL"] = shutil.which("htop")
             monitor = subprocess.Popen([binary], env=environment, stdout=log, stderr=log)
             processes.append(monitor)

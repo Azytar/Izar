@@ -309,12 +309,8 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
     let x_fd = connection.as_raw_fd();
     let pty_fd = pty.master_fd()?;
     epoll_add(epoll, x_fd, 1, libc::EPOLLIN as u32)?;
-    epoll_add(
-        epoll,
-        pty_fd,
-        2,
-        libc::EPOLLIN as u32 | libc::EPOLLHUP as u32,
-    )?;
+    let mut pty_interest = (libc::EPOLLIN | libc::EPOLLHUP) as u32;
+    epoll_add(epoll, pty_fd, 2, pty_interest)?;
     epoll_add(epoll, timer, 3, libc::EPOLLIN as u32)?;
     epoll_add(epoll, autoscroll_timer, 5, libc::EPOLLIN as u32)?;
     epoll_add(epoll, termination.fd(), 4, libc::EPOLLIN as u32)?;
@@ -332,7 +328,7 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
     let mut pointer_cursor = pointer::Pointer::new(&connection, screen_index, window)?;
     let mut pointer_hidden = false;
     let mut input = input::Input::default();
-    let mut watching_write = false;
+    let mut pty_hung_up = false;
     let mut keyboard = Keyboard::new(&connection, debug_keyboard)?;
     let mut running = true;
     let mut invalidated = false;
@@ -881,8 +877,9 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
                     // backpressuring the writer between frames (HN-EXP-006,
                     // HN-EXP-007); X11 and render are still serviced after
                     // this bounded drain.
+                    const DRAIN_BUDGET: usize = 256 * 1024;
                     let mut drained = 0usize;
-                    while drained < 256 * 1024 {
+                    while drained < DRAIN_BUDGET {
                         let started = stats.start();
                         let read = pty.read(&mut buffer);
                         stats.finish("pty_read", started);
@@ -935,6 +932,12 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
                             Err(error) => return Err(error.into()),
                         }
                     }
+                    // A live child can close all slave descriptors and later
+                    // reopen /dev/tty. HUP remains ready even after EIO, so
+                    // wait for a new edge only after draining the last bytes.
+                    // Keep level triggering if we yielded at the byte budget.
+                    let hangup = ready.events & libc::EPOLLHUP as u32 != 0;
+                    pty_hung_up = hangup && drained < DRAIN_BUDGET;
                     invalidated |= terminal.active_grid().has_dirty_rows();
                 }
                 3 => {
@@ -1175,13 +1178,17 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
         }
         if running {
             input.flush(|bytes| pty.write(bytes))?;
-            if watching_write != input.pending() {
-                watching_write = input.pending();
+            let mut flags = libc::EPOLLIN | libc::EPOLLHUP;
+            if input.pending() {
+                flags |= libc::EPOLLOUT;
+            }
+            if pty_hung_up {
+                flags |= libc::EPOLLET;
+            }
+            if pty_interest != flags as u32 {
+                pty_interest = flags as u32;
                 let mut interest = libc::epoll_event {
-                    events: (libc::EPOLLIN
-                        | libc::EPOLLHUP
-                        | if watching_write { libc::EPOLLOUT } else { 0 })
-                        as u32,
+                    events: pty_interest,
                     u64: 2,
                 };
                 // SAFETY: epoll and pty_fd remain owned and interest is initialized.
