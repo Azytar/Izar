@@ -4,7 +4,7 @@ mod rendition;
 pub use protocol::HostProperties;
 
 use crate::{
-    ActiveScreen, Cell, CellFlags, Cursor, Grid, GridError, Parser, ParserEvent, TerminalGrid,
+    ActiveScreen, Cell, CellFlags, Cursor, Grid, GridError, Parser, ParserEvent, Row, TerminalGrid,
 };
 use std::collections::HashMap;
 use std::collections::VecDeque;
@@ -284,6 +284,12 @@ impl Terminal {
             .active()
             .viewport_row(row)?
             .stored_grapheme_at(column)
+    }
+
+    /// The viewport row itself, so a renderer row pass resolves the row once
+    /// instead of once per column (HYPERNOVA opF).
+    pub fn viewport_row(&self, row: usize) -> Option<&Row> {
+        self.grid.active().viewport_row(row)
     }
 
     pub fn viewport_shaping_context(&self, row: usize, column: usize) -> (String, String) {

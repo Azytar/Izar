@@ -1934,9 +1934,14 @@ impl Renderer {
                         frame.dirty_rows[row] = true;
                     }
                     let mut painted = 0;
+                    // HYPERNOVA opF: resolve the viewport row once per row,
+                    // not once per column accessor call.
+                    let visible = terminal.viewport_row(row);
+                    let cells = visible.map_or(&[][..], |visible| visible.cells());
                     for column in 0..width {
-                        let cell = terminal.viewport_cell(row, column).unwrap_or(Cell::EMPTY);
-                        let grapheme = terminal.viewport_stored_grapheme(row, column);
+                        let cell = cells.get(column).copied().unwrap_or(Cell::EMPTY);
+                        let grapheme =
+                            visible.and_then(|visible| visible.stored_grapheme_at(column));
                         let ch = char::from_u32(cell.content).unwrap_or('\u{fffd}');
                         let context = Font::requires_contextual_shaping(ch)
                             .then(|| terminal.viewport_shaping_context(row, column));
@@ -1945,8 +1950,8 @@ impl Renderer {
                             .map(|(pre, post)| (pre.as_str(), post.as_str()));
                         self.gpu_cells[row * width + column] =
                             self.convert_cell(cell, grapheme, context, font, replacement)?;
-                        self.gpu_cells[row * width + column].underline_color = terminal
-                            .viewport_underline_color(row, column)
+                        self.gpu_cells[row * width + column].underline_color = visible
+                            .and_then(|visible| visible.underline_color_at(column))
                             .map_or(u32::MAX, |value| color(&self.palette, value, true));
                         // Count in the same pass that wrote the cell; a second
                         // row scan would revisit every column for no new data.
