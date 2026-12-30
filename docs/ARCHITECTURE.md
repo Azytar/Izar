@@ -148,6 +148,13 @@ its position for terminal queries without scheduling a frame. Resizing, Expose,
 selection and font changes, and visible cursor blink transitions request a
 frame. The loop checks frame deadlines after waking and servicing events.
 
+A dirty terminal row requests conversion to GPU cells. Only a change in the
+resolved glyph, colors or flags requires another row upload. Cursor and
+selection updates independently invalidate the rows they leave and enter.
+Pending damage survives a deferred acquire. Each swapchain image tracks
+which rows it needs since its last presentation. Changes to the grid layout,
+palette or glyph atlas can force a complete repaint.
+
 The PTY, terminal and renderer exist before the window is mapped. The first
 Expose or PTY batch can then draw the initial frame.
 

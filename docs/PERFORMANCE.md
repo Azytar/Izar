@@ -56,13 +56,40 @@ sets a render-call ceiling while the event loop continues to service input and
 output. Record the effective setting when comparing builds; a changed rate is
 not evidence of faster GPU presentation. Keep collected measurements private.
 
+For stage attribution, enable `IZAR_PERF=1` and optionally
+`IZAR_GPU_PROFILE=1` in a separate diagnostic session. A five-second window
+reports recent quantiles from up to 256 samples per stage. The accompanying
+`izar perf-total` lines sum **every** sample in that window, including those
+overwritten in the quantile ring. Compare the totals for `pty_read` (all PTY
+read attempts), `parse` (terminal processing) and `frame_total` (completed
+render calls). Per-call medians have different denominators.
+
+`present_call` measures time in the Vulkan presentation call, including any
+driver wait. This interval belongs to `frame_total`. GPU spans can overlap it
+and are collected after a fence retires. Adding the GPU and host durations
+would double-count work. An unchanged image still requires a queue submission
+and presentation, but generates no new draw timestamps. The terminal benchmark
+clears profiling flags for its regular throughput measurements.
+
+The windowed renderer compares resolved GPU cells in each invalidated row
+with the cached cells. It records changed rows and also tracks the previous
+and current cursor and selection. Each swapchain image accumulates its own
+owed bands. The native comparison below replays the same updates with
+`IZAR_DAMAGE=0` (full redraw) and with damage tracking, then compares RGB
+captures on a dedicated X11 server.
+
+```sh
+xvfb-run -a python3 -B tests/x11_damage.py target/release/izar
+```
+
 Background rendering selects full-screen shading for dense painted grids and
 instanced cell quads for sparse ones. Both paths share one pipeline, avoiding
 a separate first-use pipeline compilation when opening a dense TUI. Sparse
 palette, selection and inverse/faint colors are resolved in the vertex stage;
 default undecorated cells emit degenerate geometry. Empty and hidden text cells
 also emit degenerate geometry instead of rasterizing a placeholder before discard.
-The attachment is still cleared every frame.
+A full redraw clears the entire attachment. A partial redraw loads retained
+pixels and clears each disjoint band once before blending text.
 Compare sparse cursor/selection traffic with dense colored TUI output; reduced
 fragment work can trade against more vertex work. Exact readback tests cover
 dense and sparse grids, erasure and custom palettes, including padding and

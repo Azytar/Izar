@@ -23,6 +23,10 @@ per commit.
 
 ### Performance
 
+- Scrolling and TUI refreshes reuse rows whose rendered cells stay identical.
+  The renderer uploads changed rows and repaints only the regions each
+  swapchain image needs.
+- `IZAR_PERF=1` includes PTY read time and totals across each reporting window.
 - Mixed Unicode output now reuses UTF-8 validation across lines and writes
   Latin, Greek, Cyrillic and CJK text directly into rows. Scrollback stores
   only occupied grapheme slots, and resizing releases rows as it reflows them.
@@ -123,6 +127,11 @@ per commit.
 
 ### Fixed
 
+- A cursor blink or a deferred frame could lose pending row changes. Izar
+  now retains those updates and merges overlapping redraws so glyph edges
+  are blended only once.
+- Performance logs time presentation of unchanged images and consume each
+  completed GPU timestamp sample once.
 - Vulkan presentation now uses a separate X11 connection to prevent delayed
   keyboard input after pauses. Typing with a hidden cursor leaves its timer
   disarmed, and invisible cursor movement no longer requests a frame.
