@@ -1132,7 +1132,7 @@ impl OffscreenRenderer {
             }
         }
         // Readback is CPU-read once per frame: prefer host-cached memory
-        // (RADV's first coherent type is uncached and reads ~100x slower),
+        // since uncached reads can be expensive on RADV,
         // then coherent, then any host-visible type (invalidated below).
         let readback = create_buffer_preferred(
             &self.instance,
@@ -1243,25 +1243,12 @@ impl OffscreenRenderer {
         }
         let byte_count = (self.extent.width * self.extent.height * 4) as usize;
         if !readback.coherent {
-            // Non-coherent host memory: invalidate the atom-aligned range
-            // so the CPU sees the completed GPU copy before reading it.
-            // SAFETY: the fence above retired the copy; `readback.memory`
-            // is the live allocation backing the mapped range.
-            let properties = unsafe { self.instance.get_physical_device_properties(self.physical) };
-            let atom = properties.limits.non_coherent_atom_size;
-            let (offset, size) = aligned_invalidate_range(0, readback.size, atom)
-                .ok_or("invalid non-coherent atom size for readback")?;
-            // Rounding up to an atom boundary can pass the allocation
-            // end; the spec then requires VK_WHOLE_SIZE instead.
-            let range_size = if offset + size > readback.size {
-                vk::WHOLE_SIZE
-            } else {
-                size
-            };
+            // The fence retired the copy. Invalidate the entire dedicated mapping
+            // so even a partial final atom ends at the allocation boundary.
             let range = vk::MappedMemoryRange::default()
                 .memory(readback.memory)
-                .offset(offset)
-                .size(range_size);
+                .offset(0)
+                .size(vk::WHOLE_SIZE);
             if let Err(error) = unsafe { self.device.invalidate_mapped_memory_ranges(&[range]) } {
                 destroy_buffer(&self.device, &readback);
                 return Err(format!("invalidate readback: {error:?}"));
@@ -3417,7 +3404,9 @@ fn create_buffer_preferred(
         }
         return Err(format!("bind Vulkan buffer memory: {error:?}"));
     }
-    let mapped = match unsafe { device.map_memory(memory, 0, size, vk::MemoryMapFlags::empty()) } {
+    // Map the padding too. Buffer::size still limits access to the logical bytes.
+    let len = requirements.size;
+    let mapped = match unsafe { device.map_memory(memory, 0, len, vk::MemoryMapFlags::empty()) } {
         Ok(mapped) => mapped.cast(),
         Err(error) => {
             unsafe {
@@ -3487,31 +3476,11 @@ fn memory_type_preferred(
 ) -> Result<(u32, vk::MemoryPropertyFlags), String> {
     // SAFETY: instance is live and owns `physical`.
     let properties = unsafe { instance.get_physical_device_memory_properties(physical) };
-    let types: Vec<vk::MemoryPropertyFlags> = properties.memory_types
-        [..properties.memory_type_count as usize]
-        .iter()
-        .map(|t| t.property_flags)
-        .collect();
-    select_memory_type(&types, bits, required, preferred)
+    let flags = properties.memory_types.map(|t| t.property_flags);
+    let types = &flags[..properties.memory_type_count as usize];
+    select_memory_type(types, bits, required, preferred)
         .map(|index| (index, types[index as usize]))
         .ok_or_else(|| format!("no Vulkan memory type supports {required:?}"))
-}
-
-/// Expands `[offset, offset + size)` outward to `non_coherent_atom_size`
-/// boundaries for `vkInvalidateMappedMemoryRanges`. Returns `None` on a
-/// zero atom size or arithmetic overflow.
-fn aligned_invalidate_range(offset: u64, size: u64, atom: u64) -> Option<(u64, u64)> {
-    if atom == 0 {
-        return None;
-    }
-    let start = offset - (offset % atom);
-    let end = offset.checked_add(size)?;
-    let end = if end % atom == 0 {
-        end
-    } else {
-        end.checked_add(atom - (end % atom))?
-    };
-    Some((start, end - start))
 }
 
 fn destroy_buffer(device: &Device, buffer: &Buffer) {
@@ -4262,6 +4231,7 @@ mod tests {
             F::DEVICE_LOCAL | F::HOST_VISIBLE | F::HOST_COHERENT,
             F::HOST_VISIBLE | F::HOST_COHERENT | F::HOST_CACHED,
             F::HOST_VISIBLE | F::HOST_CACHED,
+            F::HOST_VISIBLE,
         ];
         let readback_prefs = [
             F::HOST_CACHED | F::HOST_COHERENT,
@@ -4286,8 +4256,8 @@ mod tests {
         );
         // Visible-only fallback when nothing coherent/cached is allowed.
         assert_eq!(
-            select_memory_type(&types, 0b1000, F::HOST_VISIBLE, &readback_prefs),
-            Some(3)
+            select_memory_type(&types, 0b1_0000, F::HOST_VISIBLE, &readback_prefs),
+            Some(4)
         );
         // Required flags unsatisfiable under the bitmask: None.
         assert_eq!(
@@ -4314,18 +4284,6 @@ mod tests {
             select_memory_type(&types, 0b1111, F::HOST_VISIBLE | F::HOST_COHERENT, &[]),
             Some(0)
         );
-    }
-
-    #[test]
-    fn invalidate_ranges_align_outward_and_reject_overflow() {
-        assert_eq!(aligned_invalidate_range(0, 4096, 64), Some((0, 4096)));
-        assert_eq!(aligned_invalidate_range(0, 4097, 64), Some((0, 4160)));
-        assert_eq!(aligned_invalidate_range(100, 50, 64), Some((64, 128)));
-        assert_eq!(aligned_invalidate_range(64, 64, 64), Some((64, 64)));
-        assert_eq!(aligned_invalidate_range(0, 1, 1), Some((0, 1)));
-        assert_eq!(aligned_invalidate_range(0, 4096, 0), None);
-        assert_eq!(aligned_invalidate_range(u64::MAX - 8, 64, 64), None);
-        assert_eq!(aligned_invalidate_range(0, u64::MAX, 64), None);
     }
 
     #[test]
