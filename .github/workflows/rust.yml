@@ -28,18 +28,15 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Install the Linux test environment
+      - name: Refresh Ubuntu package lists
+        run: sudo apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=20 update
+      - name: Install X11 and Vulkan dependencies
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
+          sudo apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=20 install -y --no-install-recommends \
             glslc libxcb1-dev libxcb-xkb-dev libxkbcommon-x11-dev libfontconfig1 \
             mesa-vulkan-drivers vulkan-tools fontconfig fonts-dejavu-core fonts-dejavu-extra \
             fonts-liberation2 fonts-noto-core fonts-noto-cjk fonts-noto-color-emoji \
             xvfb xauth x11-apps x11-utils x11-xkb-utils x11-xserver-utils xdotool htop imagemagick
-          rustup update stable --no-self-update
-          rustup default stable
-          rustup component add clippy rustfmt
-          rustc --version
           # Ubuntu 24.04 ships the ImageMagick 6 command names.
           if ! command -v magick >/dev/null; then
             mkdir -p "$RUNNER_TEMP/imagemagick"
@@ -54,6 +51,11 @@ jobs:
           drivers=(/usr/share/vulkan/icd.d/lvp_icd*.json)
           test -f "${drivers[0]}"
           echo "VK_DRIVER_FILES=${drivers[0]}" >> "$GITHUB_ENV"
+      - name: Prepare stable Rust
+        run: |
+          rustup toolchain install stable --profile minimal --component rustfmt,clippy --no-self-update
+          rustup default stable
+          rustc --version
       - name: Install the optional Nerd Font fixture
         run: |
           cd "$RUNNER_TEMP"
@@ -68,6 +70,7 @@ jobs:
           cargo fmt --all -- --check
           cargo check --workspace --all-targets --all-features --locked
           cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+          cargo check --locked --manifest-path crates/izar-core/fuzz/Cargo.toml
       - name: Test Vulkan readback, the clipboard and the workspace
         run: |
           xvfb-run -a -s '-screen 0 1920x1080x24 -nolisten tcp' bash -euo pipefail -c '
@@ -84,6 +87,8 @@ jobs:
           target/release/izar --version
           target/release/izar --config-file example/config.toml --check-config
           target/release/izar --print-config | diff -u example/config.toml -
+      - name: Test the benchmark harness
+        run: python3 -m unittest discover -s tools/terminal-bench/tests -v
       - name: Exercise X11 on dedicated displays
         run: |
           for suite in resize damage protocols daily_use; do
