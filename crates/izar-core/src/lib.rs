@@ -1,6 +1,7 @@
 //! Window-system and renderer-independent terminal state.
 
 mod grapheme;
+mod grapheme_map;
 mod grid;
 mod parser;
 mod terminal;

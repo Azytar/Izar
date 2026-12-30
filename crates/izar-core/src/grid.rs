@@ -1,4 +1,5 @@
 use crate::grapheme::{Grapheme, MAX_CLUSTER_BYTES};
+use crate::grapheme_map::GraphemeMap;
 use std::collections::VecDeque;
 use std::ops::Range;
 
@@ -140,9 +141,6 @@ impl<T> Sidecar<T> {
     fn get(&self, column: usize) -> Option<&T> {
         self.0.get(column).and_then(Option::as_ref)
     }
-    fn get_mut(&mut self, column: usize) -> Option<&mut T> {
-        self.0.get_mut(column).and_then(Option::as_mut)
-    }
     fn set(&mut self, column: usize, value: Option<T>) {
         if value.is_none() && column >= self.0.len() {
             return;
@@ -254,7 +252,7 @@ impl<T> Sidecar<T> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Row {
     cells: Vec<Cell>,
-    graphemes: Sidecar<Grapheme>,
+    graphemes: GraphemeMap,
     hyperlinks: Sidecar<u32>,
     underline_colors: Sidecar<u32>,
     wrapped: bool,
@@ -288,7 +286,7 @@ impl Row {
     fn new(width: usize) -> Self {
         Self {
             cells: vec![Cell::EMPTY; width],
-            graphemes: Sidecar::new(),
+            graphemes: GraphemeMap::default(),
             hyperlinks: Sidecar::new(),
             underline_colors: Sidecar::new(),
             wrapped: false,
@@ -943,7 +941,7 @@ impl Grid {
         target.clear_wide_edges(start, end);
         // An already-clear range needs no clearing or trim; plain runs are
         // the common case and the sidecar is usually empty here.
-        if start < end.min(target.graphemes.0.len()) {
+        if !target.graphemes.is_empty() {
             target.graphemes.clear_range(start..end);
         }
         target.hyperlinks.fill_range(start..end, link);
@@ -1017,19 +1015,9 @@ impl Grid {
             return None;
         }
         target.clear_wide_edges(start, end);
-        target.graphemes.clear_range(start..end);
-        let accents = &accents[..count];
-        if let Some(&(last, _)) = accents.last() {
-            let needed = start + usize::from(last) + 1;
-            if needed > target.graphemes.0.len() {
-                target.graphemes.0.resize_with(needed, || None);
-            }
-            for &(column, offset) in accents {
-                let offset = usize::from(offset);
-                target.graphemes.0[start + usize::from(column)] =
-                    Some(Grapheme::from_str(&text[offset..offset + 3]));
-            }
-        }
+        target
+            .graphemes
+            .write_accents(start..end, text, &accents[..count]);
         target.hyperlinks.fill_range(start..end, link);
         target.underline_colors.fill_range(start..end, underline);
         target.dirty = true;
@@ -1071,11 +1059,13 @@ impl Grid {
         let target = self.row_mut(row).expect("validated row");
         target.cells.copy_within(at..width - amount, at + amount);
         target.cells[at..at + amount].fill(Cell::EMPTY);
-        target.graphemes.insert(at, amount, width);
         target.hyperlinks.insert(at, amount, width);
         target.underline_colors.insert(at, amount, width);
         repair_wide_pairs(&mut target.cells);
-        clear_orphan_graphemes(&target.cells, &mut target.graphemes);
+        target.graphemes.reposition(|column| {
+            let dest = if column < at { column } else { column + amount };
+            (dest < width && target.cells[dest].content != 0).then_some(dest)
+        });
         clear_orphan_metadata(&target.cells, &mut target.hyperlinks);
         clear_orphan_metadata(&target.cells, &mut target.underline_colors);
         target.dirty = true;
@@ -1096,11 +1086,16 @@ impl Grid {
         let target = self.row_mut(row).expect("validated row");
         target.cells.copy_within(at + amount..width, at);
         target.cells[width - amount..].fill(Cell::EMPTY);
-        target.graphemes.delete(at, amount);
         target.hyperlinks.delete(at, amount);
         target.underline_colors.delete(at, amount);
         repair_wide_pairs(&mut target.cells);
-        clear_orphan_graphemes(&target.cells, &mut target.graphemes);
+        target.graphemes.reposition(|column| {
+            if (at..at + amount).contains(&column) {
+                return None;
+            }
+            let dest = if column < at { column } else { column - amount };
+            (target.cells[dest].content != 0).then_some(dest)
+        });
         clear_orphan_metadata(&target.cells, &mut target.hyperlinks);
         clear_orphan_metadata(&target.cells, &mut target.underline_colors);
         target.dirty = true;
@@ -1312,11 +1307,7 @@ impl Grid {
         });
         // Reuse a grapheme buffer for one more screenful of output. A
         // second reset without a new cluster releases it even with no history.
-        if row.graphemes.is_empty() {
-            row.graphemes.clear();
-        } else {
-            row.graphemes.0.clear();
-        }
+        row.graphemes.recycle();
         row.hyperlinks.clear();
         row.underline_colors.clear();
         row.wrapped = false;
@@ -1823,15 +1814,6 @@ fn repair_wide_pairs(cells: &mut [Cell]) {
     }
 }
 
-fn clear_orphan_graphemes(cells: &[Cell], graphemes: &mut Sidecar<Grapheme>) {
-    for (cell, text) in cells.iter().zip(&mut graphemes.0) {
-        if cell.content == 0 {
-            *text = None;
-        }
-    }
-    graphemes.trim();
-}
-
 fn clear_orphan_metadata(cells: &[Cell], metadata: &mut Sidecar<u32>) {
     for (cell, link) in cells.iter().zip(&mut metadata.0) {
         // Wide spacers have no scalar but still belong to the leading
@@ -2119,23 +2101,29 @@ mod tests {
         let mut grid = grid(8, 1);
         grid.set_scrollback_limit(1);
         grid.set_grapheme(0, 3, "e\u{301}", Cell::EMPTY);
-        let buffer = grid.rows[0].graphemes.0.as_ptr();
+        let buffer = grid.rows[0].graphemes.buffers();
         grid.scroll_up_recording(1);
         grid.scroll_up_recording(1);
         assert_eq!(grid.stored_grapheme(0, 3), None);
         grid.set_grapheme(0, 2, "o\u{308}", Cell::EMPTY);
-        assert_eq!(grid.rows[0].graphemes.0.as_ptr(), buffer);
+        assert_eq!(grid.rows[0].graphemes.buffers(), buffer);
         grid.scroll_up_recording(1);
         grid.scroll_up_recording(1);
         grid.set_cell(0, 1, cell('x'));
         grid.scroll_up_recording(1);
-        assert_eq!(grid.scrollback[0].graphemes.0.capacity(), 0);
+        assert_eq!(
+            grid.scrollback[0].graphemes.buffers(),
+            GraphemeMap::default().buffers()
+        );
 
         grid.set_scrollback_limit(0);
         grid.set_grapheme(0, 1, "e\u{301}", Cell::EMPTY);
         grid.scroll_up_recording(1);
         grid.scroll_up_recording(1);
-        assert_eq!(grid.rows[0].graphemes.0.capacity(), 0);
+        assert_eq!(
+            grid.rows[0].graphemes.buffers(),
+            GraphemeMap::default().buffers()
+        );
     }
 
     #[test]
@@ -2146,7 +2134,7 @@ mod tests {
         let grid = terminal.active_grid();
         assert_eq!(grid.scrollback.len(), 64);
         for row in grid.scrollback.iter().chain(&grid.rows) {
-            assert_eq!(row.graphemes.0.capacity(), 0);
+            assert_eq!(row.graphemes.buffers(), GraphemeMap::default().buffers());
             assert_eq!(row.hyperlinks.0.capacity(), 0);
             assert_eq!(row.underline_colors.0.capacity(), 0);
         }
