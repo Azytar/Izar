@@ -6,6 +6,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from x11_daily_use import run, wait_for, window_for
 
 
@@ -18,7 +19,7 @@ def main():
         print("SKIP: no dedicated X11 display")
         return 77
     binary = str(Path(sys.argv[1] if len(sys.argv) > 1 else "target/release/izar").resolve())
-    with tempfile.TemporaryDirectory(prefix="aura-nvim-") as directory:
+    with tempfile.TemporaryDirectory(prefix="izar-nvim-") as directory:
         root = Path(directory)
         (root / "izar").mkdir()
         (root / "izar/config.toml").write_text('[window]\ncolumns=60\nlines=16\n[cursor]\nblink=false\n')
@@ -48,16 +49,31 @@ end}})
             try:
                 window = window_for(process)
                 wait_for(ready.exists, "Neovim did not finish startup")
-                run("xdotool", "mousemove", "--window", window, "40", "40")
+                # Neovim enables mouse tracking (DECSET 1000/1002/1003)
+                # only after its TUI has started negotiating terminal modes,
+                # which happens after the VimEnter marker is written. An
+                # immediate motion arrives while tracking is still off and
+                # is discarded by Neovim, and X does not resend a motion for
+                # an unchanged pointer position, so the test would hang on a
+                # single move. Settle, then retry: a motion is delivered only
+                # when the position changes, so each attempt moves further.
+                time.sleep(1.0)
+                for attempt in range(20):
+                    run("xdotool", "mousemove", "--window", window, str(40 + attempt), str(40 + attempt))
+                    deadline = time.monotonic() + 0.1
+                    while time.monotonic() < deadline and not hover.exists():
+                        time.sleep(0.01)
+                    if hover.exists():
+                        break
                 wait_for(hover.exists, "Neovim did not receive button-free MouseMove")
                 row, column = map(int, hover.read_text().strip().split(":"))
                 assert row > 0 and column > 0
                 run("xdotool", "key", "i")
-                run("xdotool", "type", "--delay", "20", "aura-native-")
+                run("xdotool", "type", "--delay", "20", "izar-native-")
                 run("xdotool", "key", "Escape")
                 run("xdotool", "type", "--delay", "20", ":w")
                 run("xdotool", "key", "Return")
-                wait_for(lambda: document.read_text().startswith("aura-native-first line"), "Neovim insert/save round trip changed bytes")
+                wait_for(lambda: document.read_text().startswith("izar-native-first line"), "Neovim insert/save round trip changed bytes")
                 run("xdotool", "type", "--delay", "20", ":q!")
                 run("xdotool", "key", "Return")
                 assert process.wait(timeout=8) == 0

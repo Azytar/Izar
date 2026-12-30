@@ -125,6 +125,48 @@ struct Buffer {
 
 /// Expands a dirty glyph range to include `[start, end)` without dropping
 /// earlier changes that have not reached the GPU yet.
+/// Encodes a quad tightened to the opaque bounds of a monochrome glyph.
+/// The padding lane holds `-(origin_x + origin_y*256 + width*65536 +
+/// height*16777216)` so the shader can recover each field by division.
+fn tight_metadata(metadata: GpuGlyph, info: GlyphInfo, atlas: &[u8]) -> GpuGlyph {
+    if info.color || info.size[0] < 1.0 || info.size[1] < 1.0 {
+        return metadata;
+    }
+    let x0 = (info.uv_min[0] * ATLAS_SIZE as f32) as u32;
+    let y0 = (info.uv_min[1] * ATLAS_SIZE as f32) as u32;
+    let width = info.size[0] as u32;
+    let height = info.size[1] as u32;
+    // The UV rectangle is derived from float metrics; clamp it to the atlas so
+    // a glyph packed against the edge cannot index past the pixel buffer.
+    let width = width.min(ATLAS_SIZE.saturating_sub(x0));
+    let height = height.min(ATLAS_SIZE.saturating_sub(y0));
+    let (mut left, mut top, mut right, mut bottom) = (width, height, 0u32, 0u32);
+    for y in 0..height {
+        for x in 0..width {
+            let value = atlas[((y0 + y) * ATLAS_SIZE + x0 + x) as usize];
+            if value != 0 {
+                left = left.min(x);
+                right = right.max(x + 1);
+                top = top.min(y);
+                bottom = bottom.max(y + 1);
+            }
+        }
+    }
+    if right <= left || bottom <= top {
+        return metadata;
+    }
+    let code = ((bottom - top) * 256 + (right - left)) as f32;
+    let mut tightened = metadata;
+    // The unused lanes carry the tight rectangle: x/y are the bitmap origin
+    // (they duplicate the bearing) and z, the advance, is negated to mark the
+    // quad. Lane 3 is the color-atlas selector and must keep its meaning.
+    // Width and height share one lane as w + h*256, which stays exact in f32.
+    tightened.bearing_advance[0] = left as f32;
+    tightened.bearing_advance[1] = top as f32;
+    tightened.bearing_advance[2] = -code;
+    tightened
+}
+
 fn union_glyph_range(current: &mut Option<Range<usize>>, start: usize, end: usize) {
     match current {
         Some(range) => {
@@ -537,6 +579,7 @@ pub struct Renderer {
 
 /// Vulkan renderer for deterministic image readback without a window system.
 pub struct OffscreenRenderer {
+    tight_glyph_experiment: bool,
     _entry: Entry,
     instance: Instance,
     physical: vk::PhysicalDevice,
@@ -590,7 +633,7 @@ impl OffscreenRenderer {
             return Err("offscreen target dimensions must be nonzero".into());
         }
         let entry = unsafe { Entry::load() }.map_err(|error| format!("Vulkan loader: {error}"))?;
-        let app_name = CString::new("aura-offscreen").expect("static string has no nul");
+        let app_name = CString::new("izar-offscreen").expect("static string has no nul");
         let app = vk::ApplicationInfo::default()
             .application_name(&app_name)
             .application_version(vk::make_api_version(0, 0, 1, 0))
@@ -673,6 +716,7 @@ impl OffscreenRenderer {
             color_sampler: color_atlas_sampler,
         })?;
         Ok(Self {
+            tight_glyph_experiment: false,
             _entry: entry,
             instance,
             physical,
@@ -725,6 +769,13 @@ impl OffscreenRenderer {
     /// With `force_dense` the dense shading is also used below the production
     /// coverage threshold, which is how the sparse/dense crossover is
     /// measured for both strategies.
+    /// PULSAR experiment: encode a glyph quad tightened to its opaque bounds
+    /// in the atlas metadata's padding lane (negative code). Not reachable
+    /// from the application.
+    pub fn set_tight_glyph_experiment(&mut self, enabled: bool) {
+        self.tight_glyph_experiment = enabled;
+    }
+
     pub fn set_dense_background_experiment(
         &mut self,
         enabled: bool,
@@ -917,6 +968,11 @@ impl OffscreenRenderer {
                         if glyphs.len() <= glyph as usize {
                             glyphs.resize(glyph as usize + 1, GpuGlyph::zeroed());
                         }
+                        let metadata = if self.tight_glyph_experiment {
+                            tight_metadata(metadata, info, font.atlas_pixels())
+                        } else {
+                            metadata
+                        };
                         glyphs[glyph as usize] = metadata;
                         cells[row * cols + column] = GpuCell {
                             glyph,

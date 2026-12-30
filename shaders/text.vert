@@ -16,9 +16,9 @@ void main() {
     uint col = index % grid.cols;
     uint row = index / grid.cols;
     Cell cell = cells[index];
-    vec2 cell_origin = vec2(grid.padding_x, grid.padding_y) + vec2(col, row) * vec2(grid.cell_width, grid.cell_height);
     float span = (cell.flags & 1u) != 0u ? 2.0 : 1.0;
-    cell_bounds = vec4(cell_origin, cell_origin + vec2(span * grid.cell_width, grid.cell_height));
+    vec2 bounds_origin = vec2(grid.padding_x, grid.padding_y) + vec2(col, row) * vec2(grid.cell_width, grid.cell_height);
+    cell_bounds = vec4(bounds_origin, bounds_origin + vec2(span * grid.cell_width, grid.cell_height));
     visible = cell.glyph == 0xffffffffu || (cell.flags & 256u) != 0u ? 0u : 1u;
     // Hidden and empty cells previously rasterized glyph zero before the
     // fragment shader discarded them. Degenerate quads produce no fragments.
@@ -32,11 +32,28 @@ void main() {
     vec2 corner = corners[gl_VertexIndex];
     vec2 origin = vec2(float(col) * grid.cell_width + glyph.size_bearing.z + float(grid.offset_x),
                        float(row) * grid.cell_height + grid.ascent - glyph.size_bearing.w + float(grid.offset_y));
-    vec2 pixel = origin + corner * glyph.size_bearing.xy;
+    vec2 quad_origin = origin;
+    vec2 quad_size = glyph.size_bearing.xy;
+    if (glyph.bearing_advance.z < 0.0) {
+        // PULSAR experiment: tight quad. x/y hold the bitmap origin, and the
+        // negated advance packs width + height*256. The quad is offset from
+        // the full bitmap origin, so bearing, ascent and user offset stay.
+        float code = -glyph.bearing_advance.z;
+        quad_origin = origin + glyph.bearing_advance.xy;
+        quad_size = vec2(mod(code, 256.0), floor(code / 256.0));
+    }
+    vec2 pixel = quad_origin + corner * quad_size;
     if (graphic != 0u) pixel = vec2(col, row) * vec2(grid.cell_width, grid.cell_height) + corner * vec2(grid.cell_width, grid.cell_height);
     gl_Position = vec4(pixel.x * 2.0 / (float(grid.cols) * grid.cell_width) - 1.0,
                        pixel.y * 2.0 / (float(grid.rows) * grid.cell_height) - 1.0, 0.0, 1.0);
-    uv = mix(glyph.uv.xy, glyph.uv.zw, corner);
+    if (glyph.bearing_advance.z < 0.0) {
+        // The tight quad starts at the encoded origin inside the bitmap.
+        vec2 tight_origin = glyph.bearing_advance.xy;
+        vec2 frac = (tight_origin + corner * quad_size) / max(glyph.size_bearing.xy, vec2(1.0));
+        uv = mix(glyph.uv.xy, glyph.uv.zw, clamp(frac, 0.0, 1.0));
+    } else {
+        uv = mix(glyph.uv.xy, glyph.uv.zw, corner);
+    }
     fg = (cell.flags & 64u) != 0u ? cell.bg : cell.fg;
     dim_factor = (cell.flags & 128u) != 0u ? 0.5 : 1.0;
     if (dim_factor < 1.0) fg = (fg & 0x00fefefeu) >> 1u;
