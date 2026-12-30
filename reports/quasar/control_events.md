@@ -55,6 +55,24 @@ advance_byte 14.6%, feed_spans 12.5%, parser closure 11%, then
 `Grid::scroll` 3.2%, `Row::new` 1.6%, `Terminal::dispatch` 5.4%,
 `Terminal::sgr` 1.8%.
 
+## Numeric targets: evidence, not a verdict
+
+Interleaved A/B on the same corpus, same bench source, built from the
+HYPERNOVA commit 4779c0a (`/tmp/quasar-hn`) and QUASAR HEAD:
+
+| tree | parser ns/event | core ns/event |
+| --- | ---: | ---: |
+| HYPERNOVA 4779c0a | 54.4, 55.4 | 218.5, 220.4 |
+| QUASAR HEAD | 58.9, 59.2 | 202.0, 205.7 |
+
+The core ranges do not overlap, but the only core change is the
+`Sidecar::clear_range` fast path, and this host is shared, so the ~7%
+difference is reported as evidence of a small improvement, not as a
+quiet-host verdict. The parser figures are within noise of each other.
+The QUASAR <= 70/40/25 ns control-event targets are measured against the
+full core path and are not met; they are UNVERIFIED as definitive
+targets until a quiet host is available.
+
 ## Hypotheses (C01..C10) - status
 
 - C08 redundant damage suppression: `Sidecar::clear_range` now skips
