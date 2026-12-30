@@ -1,0 +1,20 @@
+MESA: info: vulkan: No DRI3 support detected - required for presentation
+Note: you can probably enable DRI3 in your Xorg config
+MESA: info: vulkan: No DRI3 support detected - required for presentation
+Note: you can probably enable DRI3 in your Xorg config
+MESA: info: vulkan: No DRI3 support detected - required for presentation
+Note: you can probably enable DRI3 in your Xorg config
+
+Traceback (most recent call last):
+  File "/home/axiom/Proyectos/Aura/tests/x11_daily_use.py", line 252, in <module>
+    raise SystemExit(main())
+                     ~~~~^^
+  File "/home/axiom/Proyectos/Aura/tests/x11_daily_use.py", line 231, in main
+    assert flood.wait(timeout=8) == 0
+           ~~~~~~~~~~^^^^^^^^^^^
+  File "/usr/lib/python3.14/subprocess.py", line 1279, in wait
+    return self._wait(timeout=timeout)
+           ~~~~~~~~~~^^^^^^^^^^^^^^^^^
+  File "/usr/lib/python3.14/subprocess.py", line 2076, in _wait
+    raise TimeoutExpired(self.args, timeout)
+subprocess.TimeoutExpired: Command '['/home/axiom/Proyectos/Aura/target/release/izar']' timed out after 8 seconds
