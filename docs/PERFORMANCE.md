@@ -146,7 +146,8 @@ Older builds refreshed those properties inside each read's parse interval, so
 compare whole-workload time and CPU when evaluating that change.
 
 The sustained core workloads write approximately 1 MiB of line-oriented ASCII,
-wide/combining Unicode, mixed Han/kana/Hangul CJK, linked Unicode with colored
+wide/combining Unicode, mixed Latin/Greek/Cyrillic, emoji clusters, densely
+accented text, mixed Han/kana/Hangul CJK, linked Unicode with colored
 underline, or SGR text per iteration, eight times. A linked row-rewrite case
 addresses the first visible row repeatedly, with a Han ideograph and 77 ASCII
 cells (79 columns total), an OSC 8 link and colored underline; it avoids wrapping

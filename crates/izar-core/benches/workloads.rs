@@ -65,6 +65,12 @@ fn main() {
         for (name, block) in [
             ("ASCII", format!("{}\r\n", "x".repeat(79))),
             ("Unicode", format!("{}\r\n", "ab界e\u{301}".repeat(15))),
+            (
+                "Latin Greek Cyrillic",
+                format!("{}\r\n", "café Αθήνα Киев ".repeat(4)),
+            ),
+            ("emoji clusters", format!("{}\r\n", "🇵🇪👍🏽👩‍💻❤️".repeat(8))),
+            ("dense accents", format!("{}\r\n", "e\u{301}".repeat(79))),
             ("CJK", format!("{}\r\n", "漢字かなカナ한글".repeat(4))),
             (
                 "Unicode links",
