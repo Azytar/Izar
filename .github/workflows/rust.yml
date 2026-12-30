@@ -1,7 +1,7 @@
 name: Rust and Vulkan
 on:
   push:
-    branches: [develop, main]
+    branches: [develop, main, 'feature/**']
   pull_request:
   workflow_dispatch:
 
@@ -45,7 +45,7 @@ jobs:
             glslc libxcb1-dev libxcb-xkb-dev libxkbcommon-x11-dev libfontconfig1 \
             mesa-vulkan-drivers vulkan-tools fontconfig fonts-dejavu-core fonts-dejavu-extra \
             fonts-liberation2 fonts-noto-core fonts-noto-cjk fonts-noto-color-emoji \
-            xvfb xauth x11-apps x11-utils x11-xkb-utils x11-xserver-utils xdotool htop imagemagick
+            xvfb xauth x11-apps x11-utils x11-xkb-utils x11-xserver-utils xdotool htop imagemagick desktop-file-utils
           # Ubuntu 24.04 ships the ImageMagick 6 command names.
           if ! command -v magick >/dev/null; then
             mkdir -p "$RUNNER_TEMP/imagemagick"
@@ -93,6 +93,8 @@ jobs:
       - name: Build and validate the installed defaults
         run: |
           cargo build --release --locked
+          desktop-file-validate izar.desktop
+          test -s crates/izar-app/assets/izar.svg
           target/release/izar --version
           target/release/izar --config-file example/config.toml --check-config
           target/release/izar --print-config | diff -u example/config.toml -
