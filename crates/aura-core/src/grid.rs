@@ -2718,4 +2718,25 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn sidecar_clear_range_keeps_a_canonical_prefix() {
+        let mut sidecar: Sidecar<u32> = Sidecar::new();
+        sidecar.set(0, Some(7));
+        sidecar.set(1, Some(8));
+        sidecar.set(2, Some(9));
+        // Clearing an interior range must not shorten the prefix.
+        sidecar.clear_range(1..2);
+        assert_eq!(sidecar.0.len(), 3);
+        assert_eq!(sidecar.get(0), Some(&7));
+        assert_eq!(sidecar.get(1), None);
+        assert_eq!(sidecar.get(2), Some(&9));
+        // Clearing the trailing entries trims them.
+        sidecar.clear_range(2..3);
+        assert_eq!(sidecar.0.len(), 1);
+        // An already-clear range is a no-op and keeps the buffer.
+        sidecar.clear_range(4..8);
+        assert_eq!(sidecar.0.len(), 1);
+        assert_eq!(sidecar.get(0), Some(&7));
+    }
 }
