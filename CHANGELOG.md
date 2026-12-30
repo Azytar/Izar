@@ -5,6 +5,12 @@ may change before 1.0. The 0.1.x line is reserved for compatible bug fixes.
 
 ## [Unreleased]
 
+### Added
+
+- X11 pastes now accept incremental transfers from other applications.
+  IZAR waits for the complete selection and discards transfers that exceed
+  the configured paste limit or stall for 60 seconds.
+
 ### Changed
 
 - The window renderer reuses row storage and shares conversion work for

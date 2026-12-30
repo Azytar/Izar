@@ -358,6 +358,7 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
     let mut buffer = [0u8; 16 * 1024];
 
     while running {
+        clipboard.expire_paste(&connection);
         let cell_metrics = configured_metrics(&font, &config);
         let mut pending_resize = None;
         // Presentation uses a different socket, so it cannot flush pending
@@ -374,16 +375,22 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
             1
         } else {
             let now = std::time::Instant::now();
+            let timeout = [
+                sync_gate.timeout_ms(now),
+                frame_pacer.timeout_ms(now),
+                clipboard.paste_timeout_ms(now),
+            ]
+            .into_iter()
+            .filter(|&ms| ms >= 0)
+            .min()
+            .unwrap_or(-1);
             // SAFETY: events holds exactly the advertised writable entries.
             unsafe {
                 libc::epoll_wait(
                     epoll_owner.as_raw_fd(),
                     events.as_mut_ptr(),
                     events.len() as i32,
-                    match (sync_gate.timeout_ms(now), frame_pacer.timeout_ms(now)) {
-                        (-1, timeout) | (timeout, -1) => timeout,
-                        (sync, frame) => sync.min(frame),
-                    },
+                    timeout,
                 )
             }
         };
@@ -849,15 +856,8 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
                                     eprintln!("izar: clipboard request failed: {error}");
                                 }
                             }
-                            Event::PropertyNotify(event) => {
-                                clipboard.advance_transfer(&connection, event);
-                            }
-                            Event::SelectionNotify(notify)
-                                if notify.property != AtomEnum::NONE.into() =>
-                            {
-                                if let Some(bytes) =
-                                    clipboard.receive_paste(&connection, window, notify.property)?
-                                {
+                            Event::PropertyNotify(_) | Event::SelectionNotify(_) => {
+                                if let Some(bytes) = clipboard.paste_event(&connection, &event)? {
                                     enqueue_paste(&mut terminal, &mut input, &bytes);
                                     invalidated = true;
                                 }
@@ -1824,7 +1824,15 @@ fn enqueue_paste(terminal: &mut Terminal, input: &mut input::Input, bytes: &[u8]
     input.push(&terminal.encode_paste(bytes));
 }
 
+struct IncomingPaste {
+    window: u32,
+    selection: u32,
+    deadline: Instant,
+    chunks: Option<Vec<u8>>,
+}
+
 struct Clipboard {
+    incoming: Option<IncomingPaste>,
     owner_window: u32,
     max_paste_bytes: usize,
     clipboard_atom: u32,
@@ -1849,6 +1857,7 @@ impl Clipboard {
             Ok(connection.intern_atom(false, name)?.reply()?.atom)
         };
         Ok(Self {
+            incoming: None,
             owner_window,
             max_paste_bytes,
             clipboard_atom: atom(b"CLIPBOARD")?,
@@ -1885,12 +1894,13 @@ impl Clipboard {
 
     /// Returns true when a local paste needs an immediate repaint.
     fn request_paste(
-        &self,
+        &mut self,
         connection: &XCBConnection,
         selection: u32,
         terminal: &mut Terminal,
         input: &mut input::Input,
     ) -> Result<bool, Box<dyn std::error::Error>> {
+        self.cancel_paste(connection);
         // An old local copy may have been superseded by a different owner.
         // If we still own the selection, avoid an INCR transfer to ourselves.
         if connection.get_selection_owner(selection)?.reply()?.owner == self.owner_window {
@@ -1905,9 +1915,32 @@ impl Clipboard {
             enqueue_paste(terminal, input, bytes);
             return Ok(true);
         }
+        // Isolate late chunks from cancelled transfers on their old window.
+        let window = connection.generate_id()?;
+        connection
+            .create_window(
+                0,
+                window,
+                self.owner_window,
+                0,
+                0,
+                1,
+                1,
+                0,
+                WindowClass::INPUT_ONLY,
+                0,
+                &CreateWindowAux::new().event_mask(EventMask::PROPERTY_CHANGE),
+            )?
+            .check()?;
+        self.incoming = Some(IncomingPaste {
+            window,
+            selection,
+            deadline: Instant::now() + SELECTION_TRANSFER_TIMEOUT,
+            chunks: None,
+        });
         connection
             .convert_selection(
-                self.owner_window,
+                window,
                 selection,
                 self.utf8_atom,
                 self.property_atom,
@@ -2088,12 +2121,69 @@ impl Clipboard {
         }
     }
 
+    fn cancel_paste(&mut self, connection: &XCBConnection) {
+        if let Some(paste) = self.incoming.take() {
+            let _ = connection.destroy_window(paste.window);
+        }
+    }
+
+    fn paste_timeout_ms(&self, now: Instant) -> i32 {
+        self.incoming.as_ref().map_or(-1, |paste| {
+            paste.deadline.saturating_duration_since(now).as_millis() as i32
+        })
+    }
+
+    fn expire_paste(&mut self, connection: &XCBConnection) {
+        if self.paste_timeout_ms(Instant::now()) == 0 {
+            self.cancel_paste(connection);
+        }
+    }
+
+    fn paste_event(
+        &mut self,
+        connection: &XCBConnection,
+        event: &Event,
+    ) -> Result<Option<Vec<u8>>, Box<dyn std::error::Error>> {
+        if let Event::PropertyNotify(change) = event
+            && change.state == Property::DELETE
+        {
+            self.advance_transfer(connection, *change);
+            return Ok(None);
+        }
+        let Some(paste) = self.incoming.as_ref() else {
+            return Ok(None);
+        };
+        let window = paste.window;
+        match event {
+            Event::SelectionNotify(reply)
+                if reply.requestor == window
+                    && reply.selection == paste.selection
+                    && reply.target == self.utf8_atom
+                    && paste.chunks.is_none() =>
+            {
+                if reply.property != self.property_atom {
+                    self.cancel_paste(connection);
+                    return Ok(None);
+                }
+            }
+            Event::PropertyNotify(change)
+                if change.window == window
+                    && change.atom == self.property_atom
+                    && change.state == Property::NEW_VALUE
+                    && paste.chunks.is_some() => {}
+            _ => return Ok(None),
+        }
+        self.receive_paste(connection, window, self.property_atom)
+    }
+
     fn receive_paste(
-        &self,
+        &mut self,
         connection: &XCBConnection,
         window: u32,
         property: u32,
     ) -> Result<Option<Vec<u8>>, Box<dyn std::error::Error>> {
+        // GetProperty with delete acknowledges exactly one complete chunk.
+        // A second DeleteProperty could discard the sender's next chunk.
         let reply = connection
             .get_property(
                 true,
@@ -2104,17 +2194,48 @@ impl Clipboard {
                 self.max_paste_bytes.div_ceil(4) as u32,
             )?
             .reply()?;
-        // X11 leaves a property intact after a partial read. Discard it even
-        // when the paste exceeds the configured limit, never forward a prefix.
-        connection.delete_property(window, property)?;
-        if reply.format != 8
-            || reply.value.len() > self.max_paste_bytes
-            || reply.bytes_after != 0
-            || (reply.type_ != self.utf8_atom && reply.type_ != AtomEnum::STRING.into())
-        {
+        if reply.bytes_after != 0 {
+            connection.delete_property(window, property)?;
+            self.cancel_paste(connection);
             return Ok(None);
         }
-        Ok(Some(reply.value))
+        if reply.type_ == self.incr_atom {
+            if let Some(paste) = self.incoming.as_mut()
+                && paste.chunks.is_none()
+                && reply.value.len() == 4
+                && let Some(size) = reply.value32().and_then(|mut words| words.next())
+                && size as usize <= self.max_paste_bytes
+            {
+                // The announcement is a lower bound. Check every chunk too.
+                paste.chunks = Some(Vec::new());
+            } else {
+                self.cancel_paste(connection);
+            }
+            return Ok(None);
+        }
+        let valid_type = reply.type_ == self.utf8_atom || reply.type_ == AtomEnum::STRING.into();
+        if reply.format != 8 || !valid_type || reply.value.len() > self.max_paste_bytes {
+            self.cancel_paste(connection);
+            return Ok(None);
+        }
+        let bytes = if let Some(paste) = self.incoming.as_mut()
+            && let Some(chunks) = &mut paste.chunks
+        {
+            if chunks.len() > self.max_paste_bytes - reply.value.len() {
+                self.cancel_paste(connection);
+                return Ok(None);
+            }
+            if !reply.value.is_empty() {
+                chunks.extend_from_slice(&reply.value);
+                paste.deadline = Instant::now() + SELECTION_TRANSFER_TIMEOUT;
+                return Ok(None);
+            }
+            std::mem::take(chunks)
+        } else {
+            reply.value
+        };
+        self.cancel_paste(connection);
+        Ok(Some(bytes))
     }
 }
 
@@ -2595,6 +2716,83 @@ mod tests {
             assert_eq!(received, expected);
             assert!(clipboard.outgoing.is_empty());
         }
+        // Exercise both halves of INCR across two independent X11 clients.
+        // A split UTF-8 sequence must reach the PTY in a single paste.
+        let mut receiver = Clipboard::new(&recipient, requestor_window, 64 * 1024).unwrap();
+        let selection = clipboard.clipboard_atom;
+        receiver.clipboard_atom = selection;
+        let mut terminal = Terminal::new(80, 24).unwrap();
+        let mut input = input::Input::default();
+        let mut payload = vec![b'a'; SELECTION_CHUNK_BYTES - 1];
+        payload.extend_from_slice("中".as_bytes());
+        payload.resize(64 * 1024, b'b');
+        clipboard
+            .set_text(&owner, owner_window, selection, &payload)
+            .unwrap();
+        let immediate = receiver
+            .request_paste(&recipient, selection, &mut terminal, &mut input)
+            .unwrap();
+        assert!(!immediate);
+        let window = receiver.incoming.as_ref().unwrap().window;
+        let Event::SelectionRequest(request) = next_event(&owner, &|event| {
+            matches!(event, Event::SelectionRequest(r) if r.requestor == window)
+        }) else {
+            unreachable!()
+        };
+        clipboard.respond(&owner, request).unwrap();
+        let notify = next_event(&recipient, &|event| {
+            matches!(event, Event::SelectionNotify(n) if n.requestor == window)
+        });
+        let result = receiver.paste_event(&recipient, &notify).unwrap();
+        assert!(result.is_none());
+        for step in 0..3 {
+            let deletion = next_event(&owner, &|event| {
+                matches!(event, Event::PropertyNotify(p)
+                    if p.window == window && p.state == Property::DELETE)
+            });
+            clipboard.paste_event(&owner, &deletion).unwrap();
+            let update = next_event(&recipient, &|event| {
+                matches!(event, Event::PropertyNotify(p)
+                    if p.window == window && p.state == Property::NEW_VALUE)
+            });
+            let paste = receiver.paste_event(&recipient, &update).unwrap();
+            if step == 2 {
+                assert_eq!(paste.as_deref(), Some(payload.as_slice()));
+            } else {
+                assert!(paste.is_none());
+            }
+        }
+        assert!(receiver.incoming.is_none());
+        assert!(clipboard.outgoing.is_empty());
+
+        // An owner may underestimate the total. Reject the entire transfer
+        // when the accumulated length crosses the limit, even by one byte.
+        receiver.max_paste_bytes = 6;
+        let window = make_window(&recipient, recipient_screen);
+        let property = receiver.property_atom;
+        receiver.incoming = Some(IncomingPaste {
+            window,
+            selection,
+            deadline: Instant::now() + SELECTION_TRANSFER_TIMEOUT,
+            chunks: Some(b"1234".to_vec()),
+        });
+        let target = receiver.utf8_atom;
+        recipient
+            .change_property8(PropMode::REPLACE, window, property, target, b"567")
+            .unwrap();
+        let result = receiver.receive_paste(&recipient, window, property).unwrap();
+        assert!(result.is_none());
+        assert!(receiver.incoming.is_none());
+
+        let window = make_window(&recipient, recipient_screen);
+        receiver.incoming = Some(IncomingPaste {
+            window,
+            selection,
+            deadline: Instant::now(),
+            chunks: Some(b"1234".to_vec()),
+        });
+        receiver.expire_paste(&recipient);
+        assert!(receiver.incoming.is_none());
         owner.destroy_window(owner_window).unwrap().check().unwrap();
         recipient
             .destroy_window(requestor_window)
@@ -2631,7 +2829,7 @@ mod tests {
         for limit in [4, 80_000] {
             let table = toml::from_str(&format!("[security]\nmax_paste_bytes = {limit}")).unwrap();
             let config = AppConfig::load_from_text(&table).unwrap();
-            let clipboard =
+            let mut clipboard =
                 Clipboard::new(&connection, window, config.security.max_paste_bytes).unwrap();
             for length in [0, limit, limit + 1, limit + 100] {
                 let bytes = vec![b'a'; length];
