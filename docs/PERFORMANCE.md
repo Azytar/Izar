@@ -6,7 +6,6 @@ under the MB/s label, understating the rate by a factor of 1,000. The
 nanoseconds per control event and the separate terminal comparison in MiB/s
 are unaffected.
 
-
 For Unicode and style investigations, profile the parser/core independently
 from the native terminal. Keep payload construction and history prefill outside
 the workload timer, use the same retained-history capacity, and preserve exact
@@ -157,24 +156,33 @@ the timer.
 Payload construction is also outside the timer. Each iteration asserts that
 the configured history length remains retained. These cases isolate processing
 and recycling from PTY backpressure, font rasterization and GPU work.
-The CJK case exercises both batched Han scalars and kana/Hangul fallback. The
+The CJK case exercises batched Han, kana and Hangul syllables. The
 linked case repeats one OSC 8 URL and resets its colored underline on each line,
 so metadata work stays visible without growing a table of unique URLs. Compare
 builds with the same updated harness and retain exact byte counts.
 
-The UTF-8 row writer batches printable ASCII and the independent double-width
-Han ranges U+3400–U+4DBF, U+4E00–U+9FFF and U+F900–U+FAFF. An ASCII base followed
+The parser scans eight bytes at a time for printable runs, validates UTF-8
+separately and retains the scalar event API. The UTF-8 row writer batches
+printable ASCII, kana (U+3041–U+3096 and U+30A1–U+30FA), Han (U+3400–U+4DBF,
+U+4E00–U+9FFF and U+F900–U+FAFF) and precomposed Hangul (U+AC00–U+D7A3).
+Jamo and combining voicing marks use scalar dispatch. An ASCII base followed
 by one U+0300–U+036F diacritic can remain in the same row batch, storing its exact
 UTF-8 cluster. Additional marks, other scalars, existing clusters, graphics sets,
 insert mode and row-edge handling retain scalar dispatch.
 Differential tests compare complete terminal state and replies under fragmented
-input; an exhaustive check verifies these Han widths and grapheme boundaries
+input. An exhaustive check verifies the batched widths and grapheme boundaries
 against the Unicode libraries. ASCII/diacritic combinations are also compared
 exhaustively with scalar writes, including REP and cursor-query replies. This
 path does not replace contextual shaping.
 Hyperlink and underline-color ranges overwrite occupied prefixes directly and
 resize once for missing slots. Clearing a last value still releases storage;
 ASCII and UTF-8 writers share the same range assignment.
+
+For accented output the scan sizes the grapheme storage up to the last
+marked base. A recycled screen row can reuse its allocation until the next
+reset. Empty buffers are released before plain rows enter history. Font
+fallback loads faces in priority order until a match, continuing to look
+for a color face for emoji presentation.
 
 Current core output labels report the exact byte counts for CSI, UTF-8 and
 large-output fixtures; older approximate labels remain in the historical tables.
@@ -393,6 +401,15 @@ property), X11 resize, daily-use and cached/fresh native GPU suites. Four
 optional FiraCode tests still skip because that font is unavailable; those
 assertions were not validated. Physical GPUs, other compositors/drivers and
 input-to-present latency remain unmeasured.
+
+### Current resize paths
+
+Independent lines that fit keep up to eight spare cells each to reuse across
+small changes in width. Only rows crossing the screen boundary move between
+the screen and history. Wrapped lines are copied in spans ending at source or
+destination row boundaries. A double-width pair that would straddle two rows
+moves to the next row together. At one column, a replacement glyph keeps
+the original hyperlink and underline color.
 
 ### Wrapped-history resize methodology
 

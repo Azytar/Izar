@@ -23,6 +23,12 @@ per commit.
 
 ### Performance
 
+- Izar scans printable text eight bytes at a time and reads numeric CSI
+  parameter lists in one pass. It batches kana and Hangul syllables, reuses
+  grapheme storage while scrolling and loads fallback fonts on demand.
+- Window resizing reuses buffers for small width changes and copies wrapped
+  lines in spans. Multi-line insertions and deletions rotate the region once.
+
 - Opt-in GPU timestamp instrumentation (`IZAR_GPU_PROFILE=1`) reports
   non-blocking frame, render-pass and atlas-transfer spans through
   `IZAR_PERF`. The query pool honours `timestampValidBits` wraparound, never
@@ -115,11 +121,10 @@ per commit.
 ### Fixed
 
 - Resizing to one column keeps a wide character’s hyperlink on its replacement glyph.
-
 - Scrolling back keeps the same lines in view as full history rolls over or
   the history limit shrinks. Looking up lines above the viewport no longer
   underflows in debug builds.
-
+- The internal control benchmark now reports decimal MB/s correctly.
 - Vulkan synchronization validation found two latent defects: the text shader's
   `DemoteToHelperInvocation` capability was used without enabling the matching
   device feature, and the acquired-image layout transition did not depend on
