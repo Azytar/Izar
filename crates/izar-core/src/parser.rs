@@ -160,14 +160,18 @@ impl Parser {
         let mut valid_start = 0;
         let mut valid = "";
         while offset < bytes.len() {
+            let start = offset;
             if self.state == State::Ground
                 && self.utf8_len == 0
                 && (0x20..=0x7e).contains(&bytes[offset])
             {
-                let start = offset;
                 offset += printable_prefix::<true>(&bytes[offset..]);
-                emit(Input::Ascii(&bytes[start..offset]));
-                continue;
+                // A short ASCII prefix and the following Unicode usually
+                // share a row. Keep long runs on the simpler byte writer.
+                if offset - start >= 16 || bytes.get(offset).is_none_or(|&next| next < 0xc2) {
+                    emit(Input::Ascii(&bytes[start..offset]));
+                    continue;
+                }
             }
             if self.state == State::Ground && self.utf8_len == 0 && bytes[offset] >= 0xc2 {
                 if printable_end <= offset {
@@ -176,21 +180,21 @@ impl Parser {
                 // Reuse validation across line breaks and escape sequences.
                 // A malformed or incomplete scalar stays with advance_byte.
                 if offset >= valid_start + valid.len() {
-                    valid_start = offset;
-                    let rest = &bytes[offset..];
+                    valid_start = start;
+                    let rest = &bytes[start..];
                     valid = match simdutf8::compat::from_utf8(rest) {
                         Ok(text) => text,
                         Err(error) => simdutf8::basic::from_utf8(&rest[..error.valid_up_to()])
                             .expect("validated UTF-8 prefix"),
                     };
                 }
-                // The current lead byte and any following ASCII control are
+                // The printable start and any following ASCII control are
                 // both scalar boundaries in the validated prefix.
                 let end = (printable_end - valid_start).min(valid.len());
-                let text = &valid[offset - valid_start..end];
+                let text = &valid[start - valid_start..end];
                 if !text.is_empty() {
                     emit(Input::Text(text));
-                    offset += text.len();
+                    offset = start + text.len();
                     continue;
                 }
             }
@@ -847,9 +851,13 @@ mod tests {
 
     #[test]
     fn validated_runs_match_bytewise_parsing_at_vector_boundaries() {
-        for prefix in [0, 1, 29, 30, 31, 32, 61, 62, 63, 64, 125, 126, 127, 128] {
+        for prefix in [
+            0, 1, 15, 16, 17, 29, 30, 31, 32, 61, 62, 63, 64, 125, 126, 127, 128,
+        ] {
             let mut bytes = format!("é{}", "x".repeat(prefix)).into_bytes();
             bytes.extend_from_slice("界👩‍💻\r\n\x1b[31mλ\x1b[0m".repeat(12).as_bytes());
+            bytes.extend_from_slice(b"\r\n");
+            bytes.extend_from_slice(&vec![b'a'; prefix]);
             bytes.extend_from_slice(b"\xf0\x9f\x1b[2J\xc0\xaf\xed\xa0\x80\xf4\x90\x80\x80");
             bytes.extend_from_slice("漢字\x1b]2;Título\x07e\u{301}".as_bytes());
             bytes.extend_from_slice(b"\xe2\x82");
