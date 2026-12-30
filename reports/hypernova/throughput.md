@@ -16,11 +16,14 @@ rounds.
 | ascii-mix corpus | 11829 / 11887 / 11426 |
 
 Ingest (bytes the terminal reads) with the byte-budget drain, corpus flood:
-5.27-5.49 MB/s (HN-EXP-007). The gap between ingest and end-to-end is the
-render side: under software WSI every frame blocks in `present_call` for
-5-13 ms depending on the damage band, so the terminal reads faster than it
-can present. That is the same present-bound picture as Phase IV, not a
-parser limit.
+5.27-5.49 MB/s (HN-EXP-007). Ingest and the end-to-end table are not the
+same quantity: ingest counts bytes read by the terminal process, while the
+end-to-end table counts bytes the generator wrote into the pts over the
+window, and under this harness the writer can push faster than the terminal
+drains while frames are coalesced. They should not be compared directly;
+`baseline.md` and `gpu.md` report a pts-write rate for the same corpus
+(3.4-4.7 MB/s at drain 16/64), which is the regime where the terminal is the
+limit, and the higher end-to-end table is the coalescing regime.
 
 ## Parser and grid (CPU only, `cargo bench -p aura-core`)
 
@@ -47,7 +50,7 @@ below the ASCII rate.
   cap) keeps the pts from backpressuring the writer; more drain does not
   raise the end-to-end rate because present still gates.
 - **Parser.** Not the limit for ASCII; for SGR-heavy input it is the second
-  largest cost after present (Phase II).
+  largest cost after present (parser.md).
 
 ## Verdict for Phase VII
 

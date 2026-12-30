@@ -31,8 +31,10 @@ session unless marked inherited.
    in the kernel buffer; sustained end-to-end throughput for real terminal
    traffic is ~1.6 MiB/s for 11-byte lines (izar 1640/1635 KiB/s vs xterm
    1587-1602, kitty 1368-1449, alacritty 1738/1447 under identical conditions)
-   and ~4.4-4.7 MiB/s for the mixed corpus. The aspirational 5.5 MB/s is
-   reached for `yes`-like output (6766 KiB/s) but not for line-heavy traffic.
+   and ~4.4-4.7 MiB/s for the mixed corpus. A `yes`-style flood reaches
+   6766 KiB/s on the pre-campaign binary, but that is a different, easier
+   workload and is not counted as reaching the 5.5 MB/s target for real
+   terminal traffic (see acceptance.json, H-G20..H-G22: NOT_REACHED).
    The parser itself is <1% of wall time (parse p50 0.05 ms per 16 KiB batch),
    so the cap is the drain/render/present cycle, not the parser.
 

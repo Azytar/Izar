@@ -9,8 +9,7 @@ would find.
 | change | commit | measured effect |
 | --- | --- | --- |
 | PTY drain bounded by a 256 KiB byte budget | 8951987 (drain cap 64 in b52256b) | ingest +58% over the original 16-read cap, present cadence unchanged |
-| batch printable writes, recycle history rows | 61a102c (pre-HYPERNOVA) | row recycling alone measured no win (HN-EXP-005); the batching is the FINAL LIGHT baseline |
-| `viewport_row` resolved once per row in prepare | 0a3f091 | prepare p50 0.542 -> 0.449 ms (-17%) |
+| batch printable writes, recycle history rows | 61a102c (pre-HYPERNOVA) | row recycling alone measured no win (HN-EXP-005); the batching is the FINAL LIGHT baseline || `viewport_row` resolved once per row in prepare | 0a3f091 | prepare p50 0.542 -> 0.449 ms (-17%) |
 
 Only the drain budget is a throughput win from this campaign. The row
 recycling was already in the baseline; HN-EXP-005 measured that its

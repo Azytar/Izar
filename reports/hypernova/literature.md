@@ -20,7 +20,7 @@ with what Izar already does and what the measurements said.
   the full glyph grid from 920 us to ~143 us.
 - **Glyph atlas rendering** (texture atlas + per-instance quads). The
   standard GPU text approach, and Izar's: one instance per cell, atlas
-  lookup in the fragment shader. Measured ~5.3 ns per glyph instance for the
+  lookup in the fragment shader. Measured ~130 ns per glyph instance for the
   full grid; the atlas sample dominates.
 - **Dense vs sparse background shading.** Izar's own optimization: sparse
   instancing below 25% painted cells, one fullscreen instance above.

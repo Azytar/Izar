@@ -55,7 +55,8 @@ close it.
 - **Contention** uses CPU-bound burner processes, a coarse model of a
   desktop's load (no I/O, no GPU contention from the compositor).
 - **Independent audit** reviewed the written reports, not the raw runs;
-  it can catch overclaiming and inconsistency but cannot re-measure.
+  it can catch overclaiming and inconsistency but cannot re-measure. Its
+  findings and their resolution are in `independent_audit.md`.
 
 ## Not investigated
 

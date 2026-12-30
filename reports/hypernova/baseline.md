@@ -64,7 +64,10 @@ the slave side (`SHELL` = a script that floods), and measures the terminal's
 
 Sustained throughput, 120x40, short scrolling lines ("hello world\n" in a
 loop), same Xvfb, same generator. The host is shared and noisy (load average
-4.2 during these runs), so the table is interleaved repeats, not single runs:
+4.2 during these runs), so the table is interleaved repeats, not single runs.
+This is the preliminary baseline round (third round suppressed by host
+load); the later competitive lab (`competitive_analysis.md`) re-ran all four
+terminals and supersedes it for the comparison:
 
 | terminal | KiB/s (3 interleaved rounds) |
 | --- | --- |
@@ -116,9 +119,10 @@ table above was measured under the same software-WSI conditions for all four.
 
 ## Real limit vs aspirational limits
 
-- Real: ~0.6-0.7 MB/s sustained end-to-end for 11-byte lines on this host
-  under software WSI; the PTY+render+present loop, not the parser, is the
-  limit.
+- Real: ~1.6 MiB/s sustained end-to-end for 11-byte lines on this host
+  under software WSI (the interleaved table above; the earlier single-run
+  ~0.6 MB/s figure is superseded); the PTY+render+present loop, not the
+  parser, is the limit.
 - Aspirational (from the directive / earlier gates): PTY 5.5 MB/s sustained,
   input_to_present p50 <=2 ms / p95 <=3 ms, full redraw p95 <=500 us,
   small damage p95 <=100 us.

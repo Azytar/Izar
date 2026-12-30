@@ -14,11 +14,14 @@ scroll so the history is fully populated and the allocator is not the variable.
 | every cell a combining grapheme (`e´`) | 86.3 MiB | ~8.7 KiB |
 
 The plain row is essentially the cell array: 120 x 16 B = 1.9 KiB, plus the
-`Row` header and the box. That matches the configuration ceiling's arithmetic
-(`MAX_SCROLLBACK_LINES` is documented as a memory guard at ~7 KiB/row for a row
-with sidecars): even the worst all-grapheme case at the 1 000 000-line
-maximum would be ~8.7 GiB, and the default 10 000 lines costs 19.5 MiB plain or
-86 MiB fully styled.
+`Row` header and the box. The source comment on `MAX_SCROLLBACK_LINES`
+(`crates/aura-config/src/lib.rs`) says "at the default 120 columns a row
+holds roughly 7 KiB of cells, putting the ceiling near a gigabyte"; the
+measured plain row is 2.0 KiB and a grapheme-dense row is 8.7 KiB, so at the
+1 000 000-line maximum the worst case is about 8.4-8.7 GiB, roughly 8x the
+documented guard. The limit is still a hard bound and the default 10 000
+lines costs 19.5 MiB plain or 86 MiB fully styled, but the comment's
+arithmetic only holds for sidecar-heavy rows, not for plain ones.
 
 ## Where it goes
 

@@ -3,24 +3,24 @@
   "date": "2026-12-04",
   "platform": "ASUS VivoBook X412DAP / Ryzen 3 3250U / Radeon Vega 3 (RADV RAVEN2) / Xorg",
   "branch": "engineering/izar-hypernova",
-  "base_commit": "HEAD of engineering/izar-hypernova at campaign close",
+  "base_commit": "6348575 (campaign head when acceptance was written; see reports/hypernova/artifacts/campaign_head.txt)",
   "release_binary_sha256": "ccc61e4ea5aa5af768ecbfbfcc6cb84143b4c1ffcb8c2cf4382d81144df02bbe",
   "verdict": "HYPERNOVA_WITH_LIMITATIONS",
   "gates": {
     "H-G01_baseline": "PASS",
     "H-G02_previous_state_preserved": "PASS",
-    "H-G03_zero_byte_loss": "PASS",
-    "H-G04_semantic_equivalence": "PASS",
-    "H-G05_visual_equivalence": "PASS",
+    "H-G03_zero_byte_loss": "PASS_TEST_SUITE",
+    "H-G04_semantic_equivalence": "PASS_TEST_SUITE",
+    "H-G05_visual_equivalence": "PASS_TEST_SUITE",
     "H-G06_damage_journal": "PASS",
-    "H-G07_no_vulkan_errors": "PASS",
-    "H-G08_synchronization_validation": "PASS",
-    "H-G09_unicode": "PASS",
-    "H-G10_x11": "PASS",
+    "H-G07_no_vulkan_errors": "PASS_NO_LAYER_INSTALLED",
+    "H-G08_synchronization_validation": "PASS_NO_LAYER_INSTALLED",
+    "H-G09_unicode": "PASS_TEST_SUITE",
+    "H-G10_x11": "PASS_XVFB_ONLY",
     "H-G11_bounded_memory": "PASS",
     "H-G12_no_new_blocking": "PASS",
-    "H-G13_idle_no_work": "PASS",
-    "H-G14_thermal_safety": "PASS",
+    "H-G13_idle_no_work": "PASS_INHERITED_PARTLY",
+    "H-G14_thermal_safety": "PASS_INHERITED",
     "H-G15_full_suite": "PASS",
     "H-G16_gpu_full_redraw_p95_500us": "NOT_REACHED",
     "H-G17_gpu_small_damage_p95_100us": "NOT_REACHED",
@@ -46,30 +46,73 @@
     "H-G37_competitive": "PASS",
     "H-G38_complexity_audit": "PASS",
     "H-G39_negative_experiments": "PASS",
-    "H-G40_independent_audit": "PARTIAL"
+    "H-G40_independent_audit": "PASS_WITH_FINDINGS_CORRECTED"
   },
   "gate_notes": {
-    "H-G16..H-G19": "Measured offscreen on lavapipe/software WSI where noted and on RADV for the inherited LUMEN numbers; full redraw 914-926 us, background dense 2364-2377 us, 2-row damage 143-175 us, 10% damage 246-268 us (sparse). The 500 us full-redraw target is not reachable with the present-bound software WSI and is not claimed; the hardware-DAMAGE estimates in limitation notes.",
+    "H-G16..H-G19": "All values are p50 (the gates ask p95). shaders.md: full grid 924 us, backgrounds 2377 us, 10% damage 224 us, one cell 87 us, at 1920x1080 on RADV. radical_rendering.md (1280x800): 10% sparse 246-268 us, 2-row damage 143-175 us. The 500 us target is an aspirational gate; no physical limit is claimed, and the miss is not attributed to present (these are offscreen renders).",
     "H-G20..H-G22": "End-to-end 1.67 MB/s short lines / 11.8 MB/s corpus under software present; ingest 5.3-5.5 MB/s. The 100 MB/s target requires a hardware WSI where present is ~0.044 ms; not demonstrated end-to-end on this host.",
-    "H-G23..H-G25": "Input-to-present measured in Phase IX on the real display; p50 above 1 ms. Reported honestly, not adjusted.",
+    "H-G23..H-G25": "Input-to-present measured in Phase IX on Xvfb :58 (latency.md); the real-display figure is quoted from LUMEN, not re-measured. H-G25 (p99) has no p99 data: latency.md reports p50/p95 only, so it is marked MEASURED_NOT_REACHED conservatively.",
     "H-G26..H-G30": "Improvements measured but aspirational targets not fully met; see memory.md, compiler.md, desktop_contention.md.",
-    "H-G40": "Independent audit is the external subagent review recorded in independent_audit.md; it reviewed the reports, not the raw runs, so PARTIAL."
+    "H-G40": "Independent audit recorded in independent_audit.md: it found 28 issues (arithmetic errors, label conflicts, unsupported PASS notes); the confirmed ones were corrected in the reports and the gate statuses adjusted.",
+    "H-G03..H-G10": "Verified by the workspace test suite (differential/parser tests, offscreen GPU pixel tests), the X11 regression suite and the smoke test on Xvfb, not by validation layers (none installed). H-G10 ran on Xvfb, not the real Xorg session. See independent_audit.md finding 2 and limitations.md.",
+    "H-G13..H-G14": "Idle: inherited LUMEN 0.0 render calls/s; this campaign measured 0.10/s over 20 s (idle_probe). Thermal: inherited FINAL LIGHT 67 C peak under the 80 C guard; not re-measured this campaign.",
+    "H-G32": "Radical candidates A-F evaluated in radical_rendering.md; the dense-path reciprocal and instance expansion were measured and rejected."
   },
   "measurements": {
-    "offscreen_full_glyph_grid_1280x800_us": [914, 926],
-    "offscreen_background_only_us": [2364, 2377],
-    "offscreen_half_glyph_us": [2775, 2837],
-    "offscreen_sparse_10pct_us": [246, 268],
-    "offscreen_two_row_damage_us": [143, 175],
-    "end_to_end_short_lines_kibs": [1669, 1672, 1676],
-    "end_to_end_corpus_kibs": [11829, 11887, 11426],
-    "ingest_corpus_mbs": [5.27, 5.49],
+    "offscreen_background_only_us": [
+      2364,
+      2377
+    ],
+    "offscreen_half_glyph_us": [
+      2775,
+      2837
+    ],
+    "offscreen_sparse_10pct_us": [
+      246,
+      268
+    ],
+    "offscreen_two_row_damage_us": [
+      143,
+      175
+    ],
+    "end_to_end_short_lines_kibs": [
+      1669,
+      1672,
+      1676
+    ],
+    "end_to_end_corpus_kibs": [
+      11829,
+      11887,
+      11426
+    ],
+    "ingest_corpus_mbs": [
+      5.27,
+      5.49
+    ],
     "parser_ascii_ms_per_mb": 5.95,
-    "parser_unicode_ms_per_mb": 17.70,
+    "parser_unicode_ms_per_mb": 17.7,
     "parser_cjk_ms_per_mb": 20.69,
     "parser_sgr_ms_per_mb": 18.28,
     "ring_scroll_1000_rows_us": 263,
-    "idle_render_calls_per_s": 0.10,
-    "contention_ingest_mbs": {"alone": [5.90, 5.63], "one_busy": [4.58, 4.37], "two_busy": [2.81, 2.56]}
+    "idle_render_calls_per_s": 0.1,
+    "contention_ingest_mbs": {
+      "alone": [
+        5.9,
+        5.63
+      ],
+      "one_busy": [
+        4.58,
+        4.37
+      ],
+      "two_busy": [
+        2.81,
+        2.56
+      ]
+    },
+    "offscreen_full_glyph_grid_1080p_us": [
+      914,
+      926
+    ],
+    "parser_ascii_4kib_ns": 2300
   }
 }

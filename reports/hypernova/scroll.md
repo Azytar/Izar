@@ -36,7 +36,8 @@ at 18px) and 240x70.
 | viewport page walk (41 rows), 10k history | 51 ns |
 
 The ring cost grows with width (the exposed row reset fills the row), not with
-height: 240x70 is only 1.3x 120x40 even though its area is 3.5x. The region
+height: 240x70 is only 1.9x 120x40 (492 vs 258 ns) even though its area is
+3.5x. The region
 path is ~2x the ring path at the same size because it swaps rows three times
 (triple reverse) instead of advancing an origin, which is the price of
 supporting arbitrary margins.

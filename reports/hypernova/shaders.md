@@ -43,10 +43,13 @@ damaged band.
 | selection (full-width overlay) | 3600 us |
 | minimum submission (G00) | 7.2 us (frame 19.2 us) |
 
-Glyph count scaling is superlinear only at the top: one glyph 88 us, one row
-100 us, the full 174x41 grid 924 us. The full-grid cost is ~5.3 ns per glyph
-instance, which is the atlas sample plus the fragment discard path, not a
-bottleneck for a terminal whose damage band is usually a few rows.
+Glyph count scaling is sublinear: one glyph 82 us, one row 100 us, the full
+174x41 grid (7134 instances) 924 us, i.e. ~130 ns per glyph instance (924 us
+divided by 7134; ~118 ns after subtracting the ~85 us submission floor). That
+per-instance cost is the atlas sample plus the fragment discard path. It is
+not a bottleneck for a terminal whose damage band is usually a few rows, but
+it is two orders of magnitude above the per-submission floor, so the atlas
+sample, not the discard, is what a future shader experiment would target.
 
 Damage scaling (full glyph grid, scissor band of N rows):
 
@@ -92,11 +95,11 @@ texture footprint per glyph shrinks.
   the atlas is uploaded only when glyphs are added.
 
 No shader change is proposed: at the real display the GPU span for typical
-damage is tens of microseconds against a 0.044 ms present, and the full-grid
-worst case (924 us for glyphs, 3.1 ms with backgrounds) is below one 60 Hz
-frame only for the glyph path. A change would need to be measured against
-that, and the analytic graphics path is already the quality-preserving
-alternative to atlas uploads.
+damage is tens to hundreds of microseconds (one cell 87 us) against a
+0.044 ms present, and the full-grid worst cases (924 us for glyphs, 3.1 ms
+with backgrounds) are both well below one 60 Hz frame. A change would need to
+be measured against that, and the analytic graphics path is already the
+quality-preserving alternative to atlas uploads.
 
 ## Verdict for Phase V
 

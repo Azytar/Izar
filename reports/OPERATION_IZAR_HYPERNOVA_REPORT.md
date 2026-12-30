@@ -41,7 +41,7 @@ background reciprocal divide, vertex-shader instance expansion, and fat LTO
 
 ## GPU renderer (Vega 3, GFX9)
 
-Full glyph grid 174x41 at 1080p: ~924 us (~5.3 ns per glyph instance).
+Full glyph grid 174x41 at 1080p: ~924 us (~130 ns per glyph instance).
 Backgrounds everywhere: 2.4 ms. Glyphs over backgrounds: 3.1 ms. Damage
 scales with area with an ~85 us floor: one cell 87 us, 10% 224 us. The dense
 background fragment path (integer divide, SSBO load, branch, unpack) is the

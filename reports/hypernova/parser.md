@@ -38,7 +38,7 @@ mostly for slow terminals, CPU-starved machines, and pty_to_present latency.
 - Parse-split deltas under the flood were inside run noise; the win is the
   prepare one.
 
-### HN-EXP-005 (opL, not committed): recycle the evicted scrollback row
+### HN-EXP-005 (opL, not kept as a separate change)
 
 Hypothesis: `scroll_up_recording_inner` allocates `Row::new(width)` per
 scrolled line when history is not yet full and then overwrites every cell
@@ -50,7 +50,11 @@ Measured under the same instrumented flood, three interleaved rounds:
 ctrl 111-114 ns/event in both arms (opJ 113.9/111.2/111.3, opL
 111.4/111.9/112.3). No win. The allocation is not the cost; the exposed-row
 blanking (`reset_row_with_blank`: a 120-cell fill plus three sidecar clears)
-and marking every row dirty dominate. Not committed.
+and marking every row dirty dominate.
+
+The recycling `mem::replace` form is in the tree from `61a102c`
+(pre-HYPERNOVA); this experiment's pop-swap variant was not integrated as a
+separate change, and its measurement stands: no win.
 
 ## What this says about the limit
 

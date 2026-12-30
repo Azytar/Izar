@@ -28,8 +28,9 @@ PTY trickle (one line every 5 or 20 ms, 120 Hz and 1000 Hz caps):
 
 ## Reading
 
-In every case the interval is almost entirely `present_call`: the X11
-software swapchain blocks inside `queue_present` for 5-9 ms. The app-side
+In every case the interval is dominated by `present_call`: the X11 software
+swapchain blocks inside `queue_present` for 5-9 ms (73% of the interval in
+the 5 ms/120 Hz case, more in the others). The app-side
 work between the event and the submit (parse, prepare, record) is the
 difference, ~0.08 ms for input and ~0.2 ms for PTY output at the higher rate.
 Raising the cap from 120 Hz to 1000 Hz changes the PTY case (9.35 -> 7.09 ms
@@ -54,6 +55,7 @@ figure is quoted, not re-measured.
 ## Verdict for Phase IX
 
 No latency work is proposed. The event-to-present path spends <0.1 ms in
-Izar's own code; the rest is the presentation engine. The zero-timeout fence
+Izar's own code at p50 (the p95 difference is ~0.14 ms); the rest is the
+presentation engine. The zero-timeout fence
 and the deferred-frame path already keep the loop responsive, and
 synchronized output already defers frames the application asked to hold.

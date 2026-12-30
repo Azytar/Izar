@@ -41,7 +41,8 @@ dense styled rows allocate; the benefit is that the common ASCII row is exactly
 
 The grid is a ring of rows with a `base_row` origin. A full-screen scroll is
 an origin advance; logical row r maps to `(base_row + r) % height`. This is why
-Phase VI measured a full-screen scroll at 369 ns regardless of history.
+Phase VI (scroll.md) measured a full-screen scroll at 258-492 ns per row
+depending on width, independent of height.
 
 ## The parser
 

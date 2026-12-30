@@ -51,10 +51,13 @@ per-cell: a backspace flood (`\x08`, cursor moves, no cell changes) still pays
 
 ## What does *not* change the present cost
 
-- **Present mode.** mailbox 18.0 ms, fifo 17.9 ms, immediate 18.3 ms (plain-line
-  flood, 120x40); corpus 11.5 / 11.5 / 11.3 ms. A software present has no
-  queue to speak of; the mode does not matter here. (On real hardware the
-  mode mattered in earlier campaigns; this is an Xvfb-specific result and is
+- **Present mode.** `present_call` p50: mailbox 18.0 ms, fifo 17.9 ms,
+  immediate 18.3 ms (plain-line flood, 120x40); corpus 11.5 / 11.5 / 11.3 ms.
+  Under software WSI the mode does not change the present call itself; the
+  earlier baseline measurement that mailbox yielded a higher throughput
+  (baseline.md) reflects queueing/coalescing outside the call, and this
+  table only speaks to the call's duration. (On real hardware the mode
+  mattered in earlier campaigns; this is an Xvfb-specific result and is
   marked as such.)
 - **fps cap.** Raising `max_fps` from 120 to 1000 changes nothing on the
   corpus flood (3.42-3.56 MB/s, ~52 calls/s): the pacer never binds because

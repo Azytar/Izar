@@ -27,10 +27,12 @@ Three interleaved rounds; the host is shared.
 ## Reading
 
 - Short lines: izar is ahead of xterm and kitty, behind alacritty by ~10%.
+  The xterm margin (~2%) is within the run-to-run spread and is not claimed
+  as a real difference.
 - Mixed corpus: izar is ahead of xterm by ~37%, behind kitty by ~26% and
   behind alacritty by ~2.3x.
 
-All five terminals render on the same software WSI, so the comparison
+All four terminals render on the same software WSI, so the comparison
 isolates the emulator's own work (parse, grid, prepare, upload) plus its
 present strategy. The corpus is the workload that separates them: it is
 dominated by SGR and Unicode, where izar's sustained parse cost is 3-3.5x the
