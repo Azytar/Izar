@@ -142,6 +142,11 @@ per commit.
   word/line selection covers both whole words, and a rejected OSC 8 URI
   ends the current link instead of extending the previous one (ids are now
   pruned when the 4096 cap is reached and on RIS).
+- An escape sequence with a third intermediate byte is now dropped whole
+  instead of leaking its final byte as printable text, and a child
+  process exiting while a descendant keeps the PTY slave open now wakes
+  the event loop (SIGCHLD via the signalfd) instead of leaving the window
+  open until the next unrelated event.
 - OSC 8 hyperlinks are no longer inert: Ctrl+click opens http, https and
   mailto targets through `xdg-open` (argv execution, no shell; other
   schemes are refused), consuming the whole click gesture.

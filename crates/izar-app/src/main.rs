@@ -981,7 +981,14 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
                     }
                     pointer_cursor.poll_settings(&connection, screen_index)?;
                 }
-                4 => running = false,
+                4 => {
+                    // SIGCHLD wakes the loop so the pass-end try_wait can
+                    // reap a child whose exit produced no fd event; only
+                    // INT/TERM/HUP stop the loop here.
+                    if termination.drain_has_termination() {
+                        running = false;
+                    }
+                }
                 5 => {
                     let mut expirations = 0u64;
                     let _ = unsafe {
