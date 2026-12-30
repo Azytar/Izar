@@ -218,8 +218,12 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
         last_winsize,
     )?;
     startup.mark("pty_spawn");
-    // XCB stays alive in this scope, so the raw pointer remains valid until Renderer is dropped.
-    let raw_connection = connection.as_raw_xcb_connection().cast();
+    // Vulkan presentation can read from XCB on a driver thread. Sharing the
+    // event socket lets it queue a keystroke after poll_for_event but before
+    // epoll_wait, leaving the reactor asleep. Keep a separate presentation
+    // connection alive until the renderer is dropped.
+    let (presentation, _) = XCBConnection::connect(None)?;
+    let raw_connection = presentation.as_raw_xcb_connection().cast();
     let mut renderer = Renderer::new(
         raw_connection,
         window,
