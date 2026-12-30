@@ -1,4 +1,4 @@
-use crate::grapheme::Grapheme;
+use crate::grapheme::{Grapheme, MAX_CLUSTER_BYTES};
 use std::collections::VecDeque;
 use std::ops::Range;
 
@@ -723,22 +723,20 @@ impl Grid {
 
     /// Retains a validated extension whose leading scalar and cell width did
     /// not change. Rendition and both halves' metadata remain owned in place.
-    pub(crate) fn extend_grapheme(&mut self, row: usize, column: usize, text: String) {
+    pub(crate) fn extend_grapheme(&mut self, row: usize, column: usize, text: &str) {
         let target = self.row_mut(row).expect("last cell remains visible");
         debug_assert_eq!(
             text.chars().next().map(u32::from),
             Some(target.cells[column].content)
         );
-        target
-            .graphemes
-            .set(column, Some(Grapheme::from_str(&text)));
+        target.graphemes.set(column, Some(Grapheme::from_str(text)));
         target.dirty = true;
     }
 
     pub(crate) fn append_ascii_diacritic(&mut self, row: usize, column: usize, ch: char) {
         let target = self.row_mut(row).expect("last cell remains visible");
         if let Some(text) = target.graphemes.get_mut(column) {
-            if text.len() + ch.len_utf8() <= 256 {
+            if text.len() + ch.len_utf8() <= MAX_CLUSTER_BYTES {
                 text.push(ch);
                 target.dirty = true;
             }
@@ -849,7 +847,7 @@ impl Grid {
         text: &str,
         leading: Cell,
     ) -> bool {
-        self.set_wide_cell_inner(row, column, leading, multi_scalar_grapheme(text))
+        self.set_wide_cell_inner(row, column, leading, Grapheme::new(text))
     }
 
     fn set_wide_cell_inner(
@@ -857,7 +855,7 @@ impl Grid {
         row: usize,
         column: usize,
         mut leading: Cell,
-        grapheme: Option<String>,
+        grapheme: Option<Grapheme>,
     ) -> bool {
         if row >= self.height || column.checked_add(1).is_none_or(|end| end >= self.width) {
             return false;
@@ -873,9 +871,7 @@ impl Grid {
         target.clear_wide_edges(column, column + 2);
         target.cells[column] = leading;
         target.cells[column + 1] = spacer;
-        target
-            .graphemes
-            .set(column, grapheme.as_deref().map(Grapheme::from_str));
+        target.graphemes.set(column, grapheme);
         target.graphemes.set(column + 1, None);
         target.hyperlinks.set(column, None);
         target.underline_colors.set(column, None);
@@ -1897,10 +1893,6 @@ fn clear_orphan_metadata(cells: &[Cell], metadata: &mut Sidecar<u32>) {
         }
     }
     metadata.trim();
-}
-
-fn multi_scalar_grapheme(text: &str) -> Option<String> {
-    (text.chars().count() > 1).then(|| text.to_owned())
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

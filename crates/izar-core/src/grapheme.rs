@@ -6,9 +6,12 @@
 //! stored in a boxed string. UTF-8 validity is an invariant of both
 //! variants: the inline bytes always come from a `&str` prefix.
 
+/// Maximum UTF-8 payload retained while extending a printed cell.
+pub(crate) const MAX_CLUSTER_BYTES: usize = 256;
+
 /// Bytes stored inline. The enum's tag occupies the remaining bytes of the
 /// slot, so this is chosen so the whole `Option<Grapheme>` stays 24 bytes on
-/// 64-bit targets (one `usize` tag plus 23 bytes of payload).
+/// 64-bit targets (one tag byte plus 23 bytes of payload).
 pub(crate) const INLINE: usize = 22;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -21,9 +24,7 @@ impl Grapheme {
     /// Stores `text`, which must be a multi-scalar cluster. Returns `None`
     /// for a single scalar, which the cell itself already represents.
     pub(crate) fn new(text: &str) -> Option<Self> {
-        if text.chars().count() < 2 {
-            return None;
-        }
+        text.chars().nth(1)?;
         Some(Self::from_str(text))
     }
 

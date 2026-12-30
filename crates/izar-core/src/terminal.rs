@@ -3,6 +3,7 @@ mod protocol;
 mod rendition;
 pub use protocol::HostProperties;
 
+use crate::grapheme::MAX_CLUSTER_BYTES;
 use crate::{
     ActiveScreen, Cell, CellFlags, Cursor, Grid, GridError, Parser, ParserEvent, Row, TerminalGrid,
 };
@@ -1104,7 +1105,7 @@ impl Terminal {
                     .then(|| self.active_grid().stored_grapheme(row, column))
                     .flatten()
             });
-            if previous.is_some_and(|text| text.len() >= 256) {
+            if previous.is_some_and(|text| text.len() >= MAX_CLUSTER_BYTES) {
                 return;
             }
             // ASCII starts a new cluster after an ordinary scalar or one of
@@ -1152,21 +1153,23 @@ impl Terminal {
                         .is_some_and(|previous| ('\u{1f1e6}'..='\u{1f1ff}').contains(&previous)))
                 || (is_hangul_jamo(ch) && previous_scalar.is_some_and(is_hangul_jamo));
             if extends {
-                let mut combined = stored.map_or_else(
-                    || previous_scalar.map_or_else(String::new, |previous| previous.to_string()),
-                    str::to_owned,
-                );
-                if combined.len() + ch.len_utf8() <= 256 {
-                    combined.push(ch);
-                } else {
+                // Probe the boundary in bounded scratch space. A following
+                // independent scalar should not allocate a copy of the last cell.
+                let mut scalar = [0; 4];
+                let previous = stored.unwrap_or_else(|| match previous_scalar {
+                    Some(ch) => ch.encode_utf8(&mut scalar),
+                    None => "",
+                });
+                let end = previous.len() + ch.len_utf8();
+                if end > MAX_CLUSTER_BYTES {
                     return;
                 }
-                if combined.graphemes(true).count() == 1 {
-                    let cell = self
-                        .active_grid()
-                        .cell(row, column)
-                        .expect("last cell remains visible");
-                    let width = UnicodeWidthStr::width(combined.as_str());
+                let mut scratch = [0; MAX_CLUSTER_BYTES];
+                scratch[..previous.len()].copy_from_slice(previous.as_bytes());
+                ch.encode_utf8(&mut scratch[previous.len()..end]);
+                let combined = std::str::from_utf8(&scratch[..end]).expect("joined UTF-8 scalars");
+                if combined.graphemes(true).nth(1).is_none() {
+                    let width = UnicodeWidthStr::width(combined);
                     if (width == 2 && cell.flags().contains(CellFlags::WIDE_LEADING))
                         || (width <= 1 && !cell.flags().contains(CellFlags::WIDE_LEADING))
                     {
@@ -1181,7 +1184,7 @@ impl Terminal {
                             .row_at(row)
                             .and_then(|row| row.underline_color_at(column));
                         self.active_grid_mut()
-                            .set_wide_grapheme(row, column, &combined, cell);
+                            .set_wide_grapheme(row, column, combined, cell);
                         self.active_grid_mut()
                             .set_underline_color(row, column, underline);
                         if let Some(link) = link {
