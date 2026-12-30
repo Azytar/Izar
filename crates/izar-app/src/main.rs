@@ -2734,15 +2734,17 @@ mod tests {
             .unwrap();
         assert!(!immediate);
         let window = receiver.incoming.as_ref().unwrap().window;
-        let Event::SelectionRequest(request) = next_event(&owner, &|event| {
-            matches!(event, Event::SelectionRequest(r) if r.requestor == window)
-        }) else {
+        let Event::SelectionRequest(request) = next_event(
+            &owner,
+            &|event| matches!(event, Event::SelectionRequest(r) if r.requestor == window),
+        ) else {
             unreachable!()
         };
         clipboard.respond(&owner, request).unwrap();
-        let notify = next_event(&recipient, &|event| {
-            matches!(event, Event::SelectionNotify(n) if n.requestor == window)
-        });
+        let notify = next_event(
+            &recipient,
+            &|event| matches!(event, Event::SelectionNotify(n) if n.requestor == window),
+        );
         let result = receiver.paste_event(&recipient, &notify).unwrap();
         assert!(result.is_none());
         for step in 0..3 {
@@ -2780,7 +2782,9 @@ mod tests {
         recipient
             .change_property8(PropMode::REPLACE, window, property, target, b"567")
             .unwrap();
-        let result = receiver.receive_paste(&recipient, window, property).unwrap();
+        let result = receiver
+            .receive_paste(&recipient, window, property)
+            .unwrap();
         assert!(result.is_none());
         assert!(receiver.incoming.is_none());
 
