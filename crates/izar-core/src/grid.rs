@@ -1649,6 +1649,8 @@ impl Grid {
                             cell.flags().without_wide(),
                         );
                         row.graphemes.set(0, Some(Grapheme::from_str("\u{fffd}")));
+                        row.hyperlinks
+                            .set(0, source_row.hyperlinks.get(start).copied());
                         row.underline_colors
                             .set(0, source_row.underline_color_at(start));
                         count = 2;
@@ -2805,6 +2807,18 @@ mod tests {
         grid.set_cell(0, 2, cell('x'));
         assert_eq!(grid.cell(0, 1), Some(Cell::EMPTY));
         assert_eq!(grid.cell(0, 2), Some(cell('x')));
+    }
+
+    #[test]
+    fn one_column_replacement_keeps_the_original_link_and_underline() {
+        let mut grid = grid(2, 1);
+        grid.set_wide_cell(0, 0, cell('界'));
+        grid.set_hyperlink(0, 0, Some(11));
+        grid.set_underline_color(0, 0, Some(23));
+        grid.resize(1, 1).unwrap();
+        assert_eq!(grid.grapheme(0, 0).as_deref(), Some("\u{fffd}"));
+        assert_eq!(grid.hyperlink(0, 0), Some(11));
+        assert_eq!(grid.row(0).unwrap().underline_color_at(0), Some(23));
     }
 
     #[test]

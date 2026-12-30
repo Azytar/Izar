@@ -114,6 +114,8 @@ per commit.
 
 ### Fixed
 
+- Resizing to one column keeps a wide character’s hyperlink on its replacement glyph.
+
 - Scrolling back keeps the same lines in view as full history rolls over or
   the history limit shrinks. Looking up lines above the viewport no longer
   underflows in debug builds.
