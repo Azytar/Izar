@@ -11,8 +11,8 @@
 //! Rules:
 //! - A generation is *exact* when its content differs from the previous one
 //!   only in rows the journal recorded. A transition carrying damage that is
-//!   not expressible as dirty rows (cursor style, blink phase, selection, a
-//!   re-themed palette, ...) is *inexact*: it is recorded with
+//!   beyond what rows can express (palette or geometry changes) is
+//!   *inexact*. Such a transition is recorded with
 //!   [`DamageJournal::advance`]`(.., non_row = true)` and no image can claim
 //!   pixel equivalence across it.
 //! - An image acquired for the current generation with `valid == g` already
@@ -35,6 +35,63 @@
 //! `valid` generation.
 
 const HISTORY: usize = 16;
+
+/// Cell uploads and overlays are independent. Keep row changes until an
+/// image is acquired, even if the renderer prepares the grid several times.
+#[derive(Default)]
+pub(crate) struct PendingDamage {
+    rows: Vec<bool>,
+    cursor: Option<(u32, u32)>,
+    selection: Option<(u32, u32)>,
+    bands: Vec<DamageRows>,
+}
+
+impl PendingDamage {
+    pub(crate) fn resize(&mut self, height: usize) {
+        self.rows.resize(height, false);
+        self.rows.fill(true);
+        self.cursor = None;
+        self.selection = None;
+    }
+
+    pub(crate) fn mark(&mut self, row: usize) {
+        self.rows[row] = true;
+    }
+
+    /// Cursor indices and styles come from the same constants as the shader.
+    /// Both the old and the new positions need paint, including blink-off.
+    pub(crate) fn take(
+        &mut self,
+        cols: u32,
+        cursor: Option<(u32, u32)>,
+        selection: Option<(u32, u32)>,
+    ) -> &[DamageRows] {
+        if self.cursor != cursor {
+            for (index, _) in [self.cursor, cursor].into_iter().flatten() {
+                self.mark((index / cols) as usize);
+            }
+            self.cursor = cursor;
+        }
+        if self.selection != selection {
+            for (start, end) in [self.selection, selection].into_iter().flatten() {
+                self.rows[(start / cols) as usize..=(end / cols) as usize].fill(true);
+            }
+            self.selection = selection;
+        }
+        self.bands.clear();
+        for (row, dirty) in self.rows.iter_mut().enumerate() {
+            if !std::mem::take(dirty) {
+                continue;
+            }
+            let row = row as u32;
+            match self.bands.last_mut() {
+                Some(last) if last.end == row => last.end += 1,
+                _ => self.bands.push(DamageRows::new(row, row + 1)),
+            }
+        }
+        &self.bands
+    }
+}
 
 /// A half-open row band `[start, end)` covering the full column range.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -148,6 +205,20 @@ fn owed_bands(bands: &[Option<DamageRows>; HISTORY], count: usize) -> PartialDam
             j -= 1;
         }
     }
+    // A later band can bridge two earlier ones. Drawing their overlap
+    // twice after clearing once would blend glyph edges twice.
+    let mut merged = 0;
+    for i in 0..owed.count {
+        let band = owed.bands[i];
+        if merged > 0 && owed.bands[merged - 1].end >= band.start {
+            owed.bands[merged - 1] = owed.bands[merged - 1].union(band);
+        } else {
+            owed.bands[merged] = band;
+            merged += 1;
+        }
+    }
+    owed.bands[merged..owed.count].fill(DamageRows::default());
+    owed.count = merged;
     owed
 }
 
@@ -156,11 +227,7 @@ pub(crate) struct DamageJournal {
     generation: u64,
     /// Bumped whenever remembered content stops being trustworthy.
     epoch: u64,
-    // Cursor-style damage is not a function of terminal state alone, so the
-    // visual target can change without any input to the journal. Recording
-    // the exactness of the current generation on every change keeps that
-    // target-dependent decision honest: the same content generation may be
-    // exact for one cursor style and inexact for another.
+    // Track whether each transition can be reconstructed from row bands.
     records: [Recorded; RECORDED],
     images: [ImageState; IMAGES],
     image_count: usize,
@@ -222,8 +289,7 @@ impl DamageJournal {
     /// row bands that changed (any order), or empty when no row changed.
     ///
     /// `non_row` marks a frame whose visual change is not expressible as rows
-    /// (cursor style, blink phase, selection, palette): no image may present
-    /// across it as if its pixels were current.
+    /// (for example after a palette change). Older images need a full draw.
     pub(crate) fn advance(&mut self, damaged: &[DamageRows], non_row: bool) {
         self.generation = self.generation.wrapping_add(1);
         self.record(!non_row, damaged);
@@ -297,6 +363,62 @@ mod tests {
             *slot = DamageRows::new(start, end);
         }
         Update::Partial(damage)
+    }
+
+    #[test]
+    fn prepared_rows_survive_a_deferred_acquire_and_a_blink() {
+        let mut pending = PendingDamage::default();
+        pending.resize(8);
+        let cursor = Some((23, 0));
+        assert_eq!(pending.take(10, cursor, None), rows(0, 8));
+        // The first prepare consumed the terminal's dirty set, but the
+        // surface was unavailable. A retry sees a different set of rows.
+        pending.mark(0);
+        pending.mark(5);
+        pending.mark(6);
+        assert_eq!(
+            pending.take(10, None, None),
+            [
+                DamageRows::new(0, 1),
+                DamageRows::new(2, 3),
+                DamageRows::new(5, 7)
+            ]
+        );
+        assert!(pending.take(10, None, None).is_empty());
+        assert_eq!(pending.take(10, cursor, None), rows(2, 3));
+        assert_eq!(pending.take(10, Some((23, 2)), None), rows(2, 3));
+        assert_eq!(pending.take(10, Some((39, 2)), None), rows(2, 4));
+        assert!(pending.take(10, Some((39, 2)), None).is_empty());
+    }
+
+    #[test]
+    fn overlay_changes_cover_previous_and_current_selection_rows() {
+        let mut pending = PendingDamage::default();
+        pending.resize(8);
+        pending.take(10, None, None);
+        assert_eq!(pending.take(10, None, Some((18, 20))), rows(1, 3));
+        assert_eq!(
+            pending.take(10, None, Some((50, 79))),
+            [DamageRows::new(1, 3), DamageRows::new(5, 8)]
+        );
+        assert!(pending.take(10, None, Some((50, 79))).is_empty());
+        assert_eq!(pending.take(10, None, None), rows(5, 8));
+        pending.take(10, Some((79, 0)), Some((50, 79)));
+        pending.resize(2);
+        assert_eq!(pending.take(4, None, None), rows(0, 2));
+    }
+
+    #[test]
+    fn a_later_band_bridging_earlier_damage_draws_each_row_once() {
+        let mut journal = DamageJournal::default();
+        journal.reset(2);
+        journal.drawn(0);
+        journal.drawn(1);
+        journal.advance(&[DamageRows::new(1, 4), DamageRows::new(6, 9)], false);
+        journal.drawn(1);
+        journal.advance(&rows(3, 8), false);
+        assert_eq!(journal.update(0), partial(&[(1, 9)]));
+        assert_eq!(journal.update(1), partial(&[(3, 8)]));
     }
 
     #[test]

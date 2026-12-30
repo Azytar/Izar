@@ -15,7 +15,7 @@ use izar_text::{CACHE_FULL, Font, GlyphInfo, GlyphUpload};
 
 mod damage;
 
-use damage::{DamageJournal, DamageRows, Update};
+use damage::{DamageJournal, PendingDamage, Update};
 
 const FRAMES: usize = 2;
 const ATLAS_SIZE: u32 = 1024;
@@ -44,7 +44,7 @@ fn graphic_cell(cell: Cell, grapheme: Option<&str>, palette: &Palette) -> Option
 }
 
 #[repr(C)]
-#[derive(Clone, Copy, Default, Pod, Zeroable)]
+#[derive(Clone, Copy, Default, PartialEq, Eq, Pod, Zeroable)]
 pub struct GpuCell {
     pub glyph: u32,
     pub fg: u32,
@@ -579,18 +579,13 @@ pub struct Renderer {
     gpu_profile: Option<GpuFrameTimings>,
     /// Per-swapchain-image content generations and damage (WSI path only).
     damage_journal: DamageJournal,
-    /// Disjoint row bands changed by the last frame, consumed by the journal.
-    pending_damage: Vec<DamageRows>,
+    pending_damage: PendingDamage,
     /// Harness switch read once at construction: when the environment asks
     /// for full repaints, the damage journal is bypassed.
     damage_disabled: bool,
-    /// Visual damage since the last frame that rows cannot express (cursor
-    /// style, blink phase, palette, spacing): the journal records an inexact
-    /// generation for it, so no image presents unchanged across it.
+    /// Changes to the palette, atlas or layout can affect every retained
+    /// pixel. The next generation forces a full draw for each image.
     pending_non_row_damage: bool,
-    /// Blink phase painted by the last recorded frame, when the cursor was
-    /// visible then. A phase change repaints the cursor cell only.
-    last_blink: Option<bool>,
 }
 
 /// Vulkan renderer for deterministic image readback without a window system.
@@ -1398,10 +1393,9 @@ impl Renderer {
                 journal.reset(swap_image_count);
                 journal
             },
-            pending_damage: Vec::new(),
+            pending_damage: PendingDamage::default(),
             damage_disabled: damage_disabled_from_env(),
             pending_non_row_damage: false,
-            last_blink: None,
         })
     }
 
@@ -1655,27 +1649,13 @@ impl Renderer {
             self.background_coverage
                 .mode(&self.gpu_cells, &push, background_color);
         push.background_dense = u32::from(draw_background == Some(BackgroundMode::Dense));
-        // Per-image damage: every swapchain image is a separate target, so a
-        // partial redraw is only valid for an image that still holds the
-        // content it was last drawn with. The journal decides from each
-        // image's own generation whether it may present unchanged; damage the
-        // rows cannot express (cursor style, blink phase, selection, palette)
-        // is recorded as an inexact generation instead.
-        let blink = cursor_visible.then_some(cursor_blink_on);
-        let blink_changed =
-            blink.is_some() && self.last_blink.is_some_and(|last| blink != Some(last));
-        self.last_blink = blink;
-        // A blink phase change repaints only the cursor cell; the cursor is
-        // exactly one row, so a one-row band is exact.
-        let pending_damage = std::mem::take(&mut self.pending_damage);
-        let blink_band;
-        let damaged: &[DamageRows] = if blink_changed {
-            let row = terminal.cursor().row;
-            blink_band = [DamageRows::new(row as u32, row as u32 + 1)];
-            &blink_band
-        } else {
-            &pending_damage
-        };
+        // Overlay-only changes do not alter any GpuCell. Include them
+        // alongside the rows prepared since the last successful acquire.
+        let damaged = self.pending_damage.take(
+            push.cols,
+            cursor_visible.then_some((push.cursor, push.cursor_style)),
+            selection,
+        );
         let non_row = std::mem::take(&mut self.pending_non_row_damage);
         self.damage_journal.advance(damaged, non_row);
         let update = if self.damage_disabled {
@@ -1784,6 +1764,7 @@ impl Renderer {
 
     /// Requests a full upload without forgetting the Vulkan image layout.
     pub fn invalidate_atlas(&mut self) {
+        self.pending_non_row_damage = true;
         self.uploaded_atlas = false;
         self.uploaded_color_atlas = false;
         self.pending_glyph_uploads.clear();
@@ -1954,7 +1935,6 @@ impl Renderer {
         // A new swapchain (possibly with a different image count) starts from
         // unknown contents: the next acquire is a full redraw.
         self.damage_journal.reset(self.swapchain_images.len());
-        self.last_blink = None;
         Ok(true)
     }
 
@@ -1980,6 +1960,8 @@ impl Renderer {
                         frame.dirty_rows.fill(true);
                     }
                     self.grid_size = Some((width, height));
+                    self.pending_damage.resize(height);
+                    self.pending_non_row_damage = true;
                     self.background_coverage.reset(height);
                     grid_rebuilt = true;
                 }
@@ -1997,15 +1979,12 @@ impl Renderer {
                     self.pending_glyph_uploads.push(upload);
                 }
                 let dirty = rows_to_rebuild(height, terminal.take_dirty_rows(), grid_rebuilt);
-                self.pending_damage = damage_bands(&dirty);
                 // Reused across every contextual cell of this pass: shaping
                 // context fills them without allocating per cell.
                 let mut pre_context = String::new();
                 let mut post_context = String::new();
                 for row in dirty {
-                    for frame in &mut self.frames {
-                        frame.dirty_rows[row] = true;
-                    }
+                    let mut changed = grid_rebuilt;
                     let mut painted = 0;
                     // HYPERNOVA opF: resolve the viewport row once per row,
                     // not once per column accessor call.
@@ -2032,19 +2011,26 @@ impl Renderer {
                         } else {
                             None
                         };
-                        self.gpu_cells[row * width + column] =
+                        let mut next =
                             self.convert_cell(cell, grapheme, context, font, replacement)?;
-                        self.gpu_cells[row * width + column].underline_color = visible
+                        next.underline_color = visible
                             .and_then(|visible| visible.underline_color_at(column))
                             .map_or(u32::MAX, |value| color(&self.palette, value, true));
-                        // Count in the same pass that wrote the cell; a second
-                        // row scan would revisit every column for no new data.
-                        if static_background_painted(
-                            &self.gpu_cells[row * width + column],
-                            background,
-                        ) {
+                        // Scrolling invalidates the whole viewport even when
+                        // many rows still resolve to exactly the same pixels.
+                        let cached = &mut self.gpu_cells[row * width + column];
+                        changed |= *cached != next;
+                        *cached = next;
+                        if static_background_painted(cached, background) {
                             painted += 1;
                         }
+                    }
+                    if !changed {
+                        continue;
+                    }
+                    self.pending_damage.mark(row);
+                    for frame in &mut self.frames {
+                        frame.dirty_rows[row] = true;
                     }
                     self.background_coverage.update_row(row, painted);
                 }
@@ -2129,6 +2115,8 @@ impl Renderer {
             // there, so the whole appended span must be uploaded.
             union_glyph_range(&mut self.glyphs_dirty, old_length, self.gpu_glyphs.len());
         } else if changed {
+            // The same glyph index may now sample different atlas pixels.
+            self.pending_non_row_damage = true;
             union_glyph_range(&mut self.glyphs_dirty, glyph as usize, glyph as usize + 1);
         }
         Ok(GpuCell {
@@ -3800,20 +3788,6 @@ fn vk_error(context: &'static str) -> impl FnOnce(vk::Result) -> String {
 /// empty even though every cached cell was just cleared, which would draw a
 /// blank grid for the rest of the process. So a stale cache forces a full
 /// rebuild from the viewport instead of relying on the changed-row set.
-/// Coalesces sorted dirty rows into disjoint bands of consecutive rows, so
-/// the damage journal records each changed span instead of one bounding band.
-fn damage_bands(rows: &[usize]) -> Vec<DamageRows> {
-    let mut bands: Vec<DamageRows> = Vec::new();
-    for &row in rows {
-        let row = row as u32;
-        match bands.last_mut() {
-            Some(last) if last.end == row => last.end = row + 1,
-            _ => bands.push(DamageRows::new(row, row + 1)),
-        }
-    }
-    bands
-}
-
 pub(crate) fn rows_to_rebuild(height: usize, dirty: Vec<usize>, cache_invalid: bool) -> Vec<usize> {
     if cache_invalid {
         (0..height).collect()
