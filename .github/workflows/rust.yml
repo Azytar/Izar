@@ -29,6 +29,14 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
+      - name: Check for tracked reports and generated files
+        run: |
+          tracked=$(git ls-files --cached --ignored --exclude-from=.gitignore)
+          if [[ -n "$tracked" ]]; then
+            echo 'Remove generated files from the Git index.'
+            printf '%s\n' "$tracked"
+            exit 1
+          fi
       - name: Refresh Ubuntu package lists
         run: sudo apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=20 update
       - name: Install X11 and Vulkan dependencies
