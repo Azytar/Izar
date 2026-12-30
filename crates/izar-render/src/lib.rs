@@ -566,8 +566,12 @@ pub struct Renderer {
     gpu_profile: Option<GpuFrameTimings>,
     /// Per-swapchain-image content generations and damage (WSI path only).
     damage_journal: DamageJournal,
-    /// Rows changed by the last frame, consumed by the journal.
-    pending_damage: Vec<usize>,
+    /// Row band changed by the last frame, consumed by the journal. Only the
+    /// bounding band matters, so no row list is retained between frames.
+    pending_damage: Option<DamageRows>,
+    /// Harness switch read once at construction: when the environment asks
+    /// for full repaints, the damage journal is bypassed.
+    damage_disabled: bool,
     /// Visual damage since the last frame that rows cannot express (cursor
     /// style, blink phase, palette, spacing): the journal records an inexact
     /// generation for it, so no image presents unchanged across it.
@@ -1364,7 +1368,8 @@ impl Renderer {
                 journal.reset(swap_image_count);
                 journal
             },
-            pending_damage: Vec::new(),
+            pending_damage: None,
+            damage_disabled: damage_disabled_from_env(),
             pending_non_row_damage: false,
             last_blink: None,
         })
@@ -1635,28 +1640,16 @@ impl Renderer {
         self.last_blink = blink;
         // A blink phase change repaints only the cursor cell; the cursor is
         // exactly one row, so a one-row band is exact.
+        let pending_damage = self.pending_damage.take();
         let damaged_rows = if blink_changed {
             let row = terminal.cursor().row;
             Some(DamageRows::new(row as u32, row as u32 + 1))
-        } else if self.pending_damage.is_empty() {
-            None
         } else {
-            Some(DamageRows::new(
-                self.pending_damage[0] as u32,
-                self.pending_damage[self.pending_damage.len() - 1] as u32 + 1,
-            ))
+            pending_damage
         };
-        self.pending_damage.clear();
         let non_row = std::mem::take(&mut self.pending_non_row_damage);
         self.damage_journal.advance(damaged_rows, non_row);
-        // A harness switch for real-WSI equivalence testing: `0` always
-        // repaints in full, which must be pixel-identical to the damage path.
-        // IZAR_DAMAGE is the current name; AURA_DAMAGE is the pre-rename one.
-        let damage_setting = |name: &str| std::env::var_os(name);
-        let disabled = damage_setting("IZAR_DAMAGE")
-            .or_else(|| damage_setting("AURA_DAMAGE"))
-            .is_some_and(|value| value == "0");
-        let update = if disabled {
+        let update = if self.damage_disabled {
             Update::Full
         } else {
             self.damage_journal.update(image_index as usize)
@@ -2019,7 +2012,9 @@ impl Renderer {
                     self.pending_glyph_uploads.push(upload);
                 }
                 let dirty = rows_to_rebuild(height, terminal.take_dirty_rows(), grid_rebuilt);
-                self.pending_damage = dirty.clone();
+                self.pending_damage = dirty
+                    .first()
+                    .map(|&first| DamageRows::new(first as u32, dirty[dirty.len() - 1] as u32 + 1));
                 for row in dirty {
                     for frame in &mut self.frames {
                         frame.dirty_rows[row] = true;
@@ -3748,6 +3743,17 @@ fn color(palette: &Palette, value: u32, foreground: bool) -> u32 {
         grey << 16 | grey << 8 | grey
     };
     pack_rgb(rgb)
+}
+
+/// A harness switch for real-WSI equivalence testing: `0` always repaints in
+/// full, which must be pixel-identical to the damage path. `IZAR_DAMAGE` is
+/// the current name; `AURA_DAMAGE` is the pre-rename one. Read once per
+/// renderer so the frame path pays no environment lookup.
+fn damage_disabled_from_env() -> bool {
+    let setting = |name: &str| std::env::var_os(name);
+    setting("IZAR_DAMAGE")
+        .or_else(|| setting("AURA_DAMAGE"))
+        .is_some_and(|value| value == "0")
 }
 
 fn pack_rgb(rgb: u32) -> u32 {
