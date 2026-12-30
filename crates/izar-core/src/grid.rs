@@ -1494,11 +1494,20 @@ impl Grid {
     fn resize_reflow(&mut self, new_width: usize, new_height: usize) -> Result<(), GridError> {
         let old_viewport_offset = self.viewport_offset;
         let old_cursor_row = self.cursor.row;
-        // Borrow the old rows until the replacement is complete. Cloning the
-        // history here duplicates every cell buffer and grapheme per zoom.
-        let mut source: Vec<&Row> = self.scrollback.iter().collect();
-        source.extend((0..self.height).map(|row| self.row(row).expect("visible row")));
-        let cursor_source_row = self.scrollback.len() + old_cursor_row;
+        let old_history = self.scrollback.len();
+        let cursor_source_row = old_history + old_cursor_row;
+        let viewport_source_row = old_history.saturating_sub(old_viewport_offset);
+        // Take ownership of every row. Independent lines that fit at the new
+        // width are resized in place instead of being rebuilt cell by cell;
+        // only genuinely wrapped groups pay the reconstruction below. The
+        // ring is unrotated first so drain order is top-to-bottom.
+        self.rows.rotate_left(self.base_row);
+        self.base_row = 0;
+        let mut source: Vec<Row> = self
+            .scrollback
+            .drain(..)
+            .chain(self.rows.drain(..))
+            .collect();
         // Empty rows below the cursor are spare screen space, not history.
         // Drop them before choosing the new viewport so shrinking a mostly
         // empty window does not scroll the prompt up unnecessarily.
@@ -1509,7 +1518,6 @@ impl Grid {
         {
             source.pop();
         }
-        let viewport_source_row = self.scrollback.len().saturating_sub(old_viewport_offset);
         let mut reflowed = Vec::new();
         let mut new_cursor = None;
         let mut new_viewport_row = None;
@@ -1558,6 +1566,55 @@ impl Grid {
                 }
                 lengths.push(used);
                 logical_len += used;
+            }
+            // A single independent line that fits at the new width needs no
+            // reconstruction: resize its existing buffers in place (the same
+            // fast path as `resize_fitting_rows`, applied per line so one
+            // wrapped paragraph does not force the whole grid through the
+            // cell-by-cell rebuild). The clear-tail conditions keep this
+            // identical to the generic path, which copies only `logical_len`
+            // cells and drops any decorated tail beyond them.
+            let fits_in_place = group_end - group_start == 1 && logical_len <= new_width && {
+                let row = &source[group_start];
+                row.cells[logical_len..]
+                    .iter()
+                    .all(|cell| *cell == Cell::EMPTY)
+                    && row.graphemes.is_clear_from(logical_len)
+                    && row.hyperlinks.is_clear_from(logical_len)
+                    && row.underline_colors.is_clear_from(logical_len)
+            };
+            if fits_in_place {
+                let row_index = reflowed.len();
+                if logical_len == 0 {
+                    if viewport_position == Some(0) {
+                        new_viewport_row = Some(row_index);
+                    }
+                    if cursor_position == Some(0) {
+                        new_cursor = Some((row_index, 0));
+                    }
+                } else {
+                    if viewport_position.is_some_and(|pos| pos < logical_len) {
+                        new_viewport_row = Some(row_index);
+                    }
+                    if let Some(pos) = cursor_position
+                        && pos < logical_len
+                    {
+                        new_cursor = Some((row_index, pos));
+                    }
+                }
+                let mut row = std::mem::replace(&mut source[group_start], Row::new(0));
+                if row.cells.len() != new_width {
+                    let mut cells = std::mem::take(&mut row.cells).into_vec();
+                    cells.resize(new_width, Cell::EMPTY);
+                    row.cells = cells.into_boxed_slice();
+                }
+                row.graphemes.truncate(new_width);
+                row.hyperlinks.truncate(new_width);
+                row.underline_colors.truncate(new_width);
+                row.wrapped = false;
+                reflowed.push(row);
+                group_start = group_end;
+                continue;
             }
             let mut line = source[group_start..group_end]
                 .iter()
