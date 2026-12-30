@@ -23,6 +23,9 @@ per commit.
 
 ### Performance
 
+- Mixed Unicode output now reuses UTF-8 validation across lines and writes
+  Latin, Greek, Cyrillic and CJK text directly into rows. Scrollback stores
+  only occupied grapheme slots, and resizing releases rows as it reflows them.
 - Izar scans printable text eight bytes at a time and reads numeric CSI
   parameter lists in one pass. It batches kana and Hangul syllables, reuses
   grapheme storage while scrolling and loads fallback fonts on demand.

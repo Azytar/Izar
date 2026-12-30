@@ -39,7 +39,7 @@ separate crate: every pseudoterminal syscall lives in one auditable place.
 
 ### `izar-core`
 
-VT state. Three modules:
+The core separates VT processing into three responsibilities.
 
 - `parser` — an incremental VT/ANSI state machine. It owns no terminal and no
   I/O: `feed(bytes, emit)` accepts any chunking and produces the same event
@@ -50,6 +50,8 @@ VT state. Three modules:
   rows. Rows are stored in a ring, so scrolling rotates an index instead of
   copying rows. Resize reflows logical lines (a row knows whether it continues
   the previous one) and re-derives the cursor position from the reflow.
+  The private `grapheme_map` module indexes occupied columns with bit masks
+  and prefix counts. The `grapheme` module stores short clusters inline.
 - `terminal` — cursor, modes, SGR, DEC private modes, OSC, selection. The
   grid holds rows; the terminal holds semantics.
 

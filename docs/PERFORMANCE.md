@@ -162,28 +162,36 @@ linked case repeats one OSC 8 URL and resets its colored underline on each line,
 so metadata work stays visible without growing a table of unique URLs. Compare
 builds with the same updated harness and retain exact byte counts.
 
-The parser scans eight bytes at a time for printable runs, validates UTF-8
-separately and retains the scalar event API. The UTF-8 row writer batches
-printable ASCII, kana (U+3041–U+3096 and U+30A1–U+30FA), Han (U+3400–U+4DBF,
-U+4E00–U+9FFF and U+F900–U+FAFF) and precomposed Hangul (U+AC00–U+D7A3).
-Jamo and combining voicing marks use scalar dispatch. An ASCII base followed
-by one U+0300–U+036F diacritic can remain in the same row batch, storing its exact
-UTF-8 cluster. Additional marks, other scalars, existing clusters, graphics sets,
-insert mode and row-edge handling retain scalar dispatch.
-Differential tests compare complete terminal state and replies under fragmented
-input. An exhaustive check verifies the batched widths and grapheme boundaries
-against the Unicode libraries. ASCII/diacritic combinations are also compared
-exhaustively with scalar writes, including REP and cursor-query replies. This
-path does not replace contextual shaping.
-Hyperlink and underline-color ranges overwrite occupied prefixes directly and
-resize once for missing slots. Clearing a last value still releases storage;
-ASCII and UTF-8 writers share the same range assignment.
+The parser scans eight bytes at a time for printable runs. When it reaches
+Unicode, it validates the remaining input with the safe `simdutf8` API.
+The validated prefix is reusable across control sequences within that read.
+Invalid bytes and incomplete scalars still go through the incremental parser.
+ASCII prefixes shorter than 16 bytes can share the following UTF-8 span.
 
-For accented output the scan sizes the grapheme storage up to the last
-marked base. A recycled screen row can reuse its allocation until the next
-reset. Empty buffers are released before plain rows enter history. Font
-fallback loads faces in priority order until a match, continuing to look
-for a color face for emoji presentation.
+The row writer decodes up to 128 columns at a time directly into cells. The
+single-column ranges cover printable ASCII, U+00C0–U+02AF, U+0370–U+0482,
+U+048A–U+052F, U+1E00–U+1FFF and U+2500–U+259F. Double-width ranges include
+CJK punctuation (U+3000–U+3029), kana (U+3041–U+3096 and U+30A1–U+30FF),
+Han (U+3400–U+4DBF, U+4E00–U+9FFF and U+F900–U+FAFF) and precomposed Hangul
+(U+AC00–U+D7A3). An ASCII base with one U+0300–U+036F diacritic keeps its
+exact three bytes. The writer records its offsets to populate the grapheme
+index once the affected span is known. Hyperlink and underline-color ranges
+use the same assignment as ASCII runs.
+
+Jamo, combining voicing marks, emoji sequences and other complex clusters
+retain scalar dispatch. The terminal probes cluster boundaries in a bounded
+256-byte buffer. The text layer still owns contextual shaping and font fallback.
+Tests check all batched widths and boundaries against the Unicode libraries,
+compare fragmented input and replies with scalar dispatch, and exercise
+every printable ASCII base with every mark in U+0300–U+036F.
+
+Each row keeps graphemes in column order. A 64-bit mask per group of 64
+columns and the number of entries before that group give constant-time
+lookup. For example, the 75-column mixed workload needs 15 grapheme slots
+and two mask blocks. Plain rows enter history without allocated grapheme
+buffers. A recycled screen row can reuse its buffers until the next reset.
+Full reflow releases source rows after their last span and keeps at most the
+new screen height plus the configured history limit in the output deque.
 
 Current core output labels report the exact byte counts for CSI, UTF-8 and
 large-output fixtures; older approximate labels remain in the historical tables.
@@ -285,8 +293,8 @@ they need a live display and a stable comparison harness:
   cache hits at 100-200 ns is what keeps a full screen repaint affordable:
   glyph work is paid once per size, not once per frame.
 - **Resize reflows logical lines when required.** Independent rows that still
-  fit can reuse their buffers; full reflow borrows its source data. Afterward,
-  only dirty rows are repainted.
+  fit can reuse their buffers. Full reflow streams spans into a bounded deque.
+  Afterward, only dirty rows are repainted.
 
 ## Reproducing
 
