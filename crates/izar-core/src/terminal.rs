@@ -169,6 +169,11 @@ pub struct Terminal {
     current_hyperlink: Option<u32>,
     hyperlinks: HashMap<u32, String>,
     next_hyperlink: u32,
+    // Rejected OSC 8 attempts since the last cap prune. Pruning scans every
+    // retained row, so while the map stays full (all ids still referenced
+    // by scrollback) scans are amortized over this many attempts instead
+    // of running per link.
+    hyperlink_prune_streak: u32,
     clipboard_requests: VecDeque<Osc52Write>,
     shell_markers: VecDeque<ShellMarker>,
     selection: Option<(SelectionPoint, SelectionPoint)>,
@@ -206,6 +211,7 @@ impl Terminal {
             current_hyperlink: None,
             hyperlinks: HashMap::new(),
             next_hyperlink: 1,
+            hyperlink_prune_streak: 0,
             clipboard_requests: VecDeque::new(),
             shell_markers: VecDeque::new(),
             selection: None,
@@ -1702,15 +1708,20 @@ impl Terminal {
             } else if uri.len() <= 2048
                 && let Ok(uri) = std::str::from_utf8(uri)
             {
-                if self.hyperlinks.len() >= 4096 {
+                if self.hyperlinks.len() >= 4096
+                    && (self.hyperlink_prune_streak == 0 || self.hyperlink_prune_streak >= 4096)
+                {
                     self.prune_hyperlinks();
+                    self.hyperlink_prune_streak = 0;
                 }
                 if self.hyperlinks.len() < 4096 {
                     let id = self.next_hyperlink;
                     self.next_hyperlink = self.next_hyperlink.saturating_add(1).max(1);
                     self.hyperlinks.insert(id, uri.to_owned());
                     self.current_hyperlink = Some(id);
+                    self.hyperlink_prune_streak = 0;
                 } else {
+                    self.hyperlink_prune_streak = self.hyperlink_prune_streak.saturating_add(1);
                     // At capacity every id is still on screen: end the link
                     // instead of extending the previous one by mistake.
                     self.current_hyperlink = None;
@@ -1798,6 +1809,7 @@ impl Terminal {
         // prune only the ids no remaining cell references; ids stay
         // monotonic so a reused id can never alias retained scrollback.
         self.prune_hyperlinks();
+        self.hyperlink_prune_streak = 0;
         self.selection = None;
     }
 
