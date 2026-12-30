@@ -1,0 +1,12 @@
+artifacts-izar-hypernova.tar.gz
+sha256 8205085ec025acbc5cb00eeaab1f59f8b201009ef9d356d767f687ac99a3953c
+
+Contents:
+- izar-hypernova-src.tar.gz  (git archive of engineering/izar-hypernova HEAD)
+  sha256 cd117750e580b54beda9270f58b12036e067e8b40c95f3334794be9c14d98841
+- izar-release  (release binary built from the same HEAD)
+  sha256 ccc61e4ea5aa5af768ecbfbfcc6cb84143b4c1ffcb8c2cf4382d81144df02bbe
+
+The bundle lives outside the checkout (generated in /tmp/hn/artifact). The
+candidate variant binaries from the rejected experiments are recorded by
+hash in reports/hypernova/experiments.jsonl and were not shipped.
