@@ -1259,15 +1259,21 @@ impl AppConfig {
     /// favour of defaults, because migrating it would only move the same
     /// error to the new path. The legacy directory is never modified.
     pub fn config_dir() -> Option<PathBuf> {
-        let dir = dirs::config_dir()?.join("izar");
-        Self::migrate_legacy_config(&dir);
-        Some(dir)
+        Some(Self::config_dir_in(&dirs::config_dir()?))
     }
 
-    fn migrate_legacy_config(dir: &Path) {
-        let Some(base) = dirs::config_dir() else {
-            return;
-        };
+    /// The config directory under an explicit XDG base directory.
+    ///
+    /// Callers that already resolved the base (or tests that must not mutate
+    /// the process environment) use this instead of [`Self::config_dir`];
+    /// the legacy migration runs against the same base.
+    pub fn config_dir_in(base: &Path) -> PathBuf {
+        let dir = base.join("izar");
+        Self::migrate_legacy_config(base, &dir);
+        dir
+    }
+
+    fn migrate_legacy_config(base: &Path, dir: &Path) {
         let legacy = base.join("aura");
         let target = dir.join("config.toml");
         let source = legacy.join("config.toml");
@@ -1383,9 +1389,19 @@ impl std::error::Error for ConfigError {}
 mod tests {
     use super::*;
 
+    /// Removes a test directory even when an assertion panics.
+    struct TempDir(PathBuf);
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
     /// The Aura→Izar migration copies a valid legacy config once, never
     /// overwrites a new one, and leaves the legacy directory untouched.
-    /// Tests run in one process, so the environment is restored afterwards.
+    /// The base directory is injected, so the test never mutates the
+    /// process environment and cannot race tests running in parallel.
     #[test]
     fn legacy_config_migrates_once_and_is_never_modified() {
         let home = std::env::temp_dir().join(format!(
@@ -1393,14 +1409,12 @@ mod tests {
             std::process::id(),
             std::thread::current().id()
         ));
+        let _cleanup = TempDir(home.clone());
         let legacy = home.join("aura");
         std::fs::create_dir_all(&legacy).unwrap();
         std::fs::write(legacy.join("config.toml"), "[font]\nsize = 17\n").unwrap();
-        let previous = std::env::var_os("XDG_CONFIG_HOME");
-        // SAFETY: env mutation; the previous value is restored below.
-        unsafe { std::env::set_var("XDG_CONFIG_HOME", &home) };
 
-        let dir = AppConfig::config_dir().unwrap();
+        let dir = AppConfig::config_dir_in(&home);
         assert_eq!(dir, home.join("izar"));
         let migrated = std::fs::read_to_string(dir.join("config.toml")).unwrap();
         assert_eq!(migrated, "[font]\nsize = 17\n");
@@ -1413,7 +1427,7 @@ mod tests {
         // A second call does not overwrite an existing new config.
         std::fs::write(dir.join("config.toml"), "[font]\nsize = 19\n").unwrap();
         std::fs::write(legacy.join("config.toml"), "[font]\nsize = 21\n").unwrap();
-        let _ = AppConfig::config_dir();
+        let _ = AppConfig::config_dir_in(&home);
         assert_eq!(
             std::fs::read_to_string(dir.join("config.toml")).unwrap(),
             "[font]\nsize = 19\n"
@@ -1423,18 +1437,8 @@ mod tests {
         let home2 = home.join("broken");
         std::fs::create_dir_all(home2.join("aura")).unwrap();
         std::fs::write(home2.join("aura/config.toml"), "font = [not toml").unwrap();
-        unsafe { std::env::set_var("XDG_CONFIG_HOME", &home2) };
-        let dir2 = AppConfig::config_dir().unwrap();
+        let dir2 = AppConfig::config_dir_in(&home2);
         assert!(!dir2.join("config.toml").exists());
-
-        // SAFETY: restoring the value captured above.
-        unsafe {
-            match previous {
-                Some(value) => std::env::set_var("XDG_CONFIG_HOME", value),
-                None => std::env::remove_var("XDG_CONFIG_HOME"),
-            }
-        }
-        let _ = std::fs::remove_dir_all(&home);
     }
 
     #[test]
