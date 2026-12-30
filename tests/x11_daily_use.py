@@ -125,6 +125,12 @@ with open(os.environ["IZAR_TEST_KEYS"], "wb", buffering=0) as output:
             app = subprocess.Popen([binary], env=environment, stdout=log, stderr=log)
             processes.append(app)
             window = window_for(app)
+            wm_class = run("xprop", "-id", window, "WM_CLASS")
+            assert b'"izar", "IZAR Terminal"' in wm_class, wm_class
+            icon = run("xprop", "-id", window, "-f", "_NET_WM_ICON", "32c",
+                       " = $0, $1", "_NET_WM_ICON")
+            assert b"_NET_WM_ICON(CARDINAL) = 48, 48" in icon, icon[:120]
+            print("PASS: desktop class and X11 window icon")
             wait_for(lambda: keys.exists() and run("xdotool", "getwindowname", window).strip() == b"IZAR_READY", "test shell not ready")
             run("xdotool", "key", "--delay", "60", "a", "shift+a", "Caps_Lock", "a", "shift+a", "Caps_Lock", "ctrl+Left", "shift+Tab", "F6")
             expected = b"aAAa\x1b[1;5D\x1b[Z\x1b[17~"

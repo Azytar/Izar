@@ -68,3 +68,20 @@ Update the relevant guide and the unreleased section of the
 keep the six manifests, lockfiles, README, CLI and changelog in sync. Run
 `cargo test --locked -p izar-app --test version_consistency` to verify the
 version labels.
+
+## Desktop icon
+
+The launcher uses `crates/izar-app/assets/izar.svg`. X11 clients receive a
+48 × 48 icon through `_NET_WM_ICON` even when IZAR runs directly from the build
+directory. If you change the SVG, regenerate the embedded raster from the
+repository root with Inkscape and ImageMagick 7.
+
+```sh
+assets=crates/izar-app/assets
+inkscape "$assets/izar.svg" -w 48 --export-type=png --export-filename=- |
+    magick png:- -depth 8 "BGRA:$assets/izar-48.bgra"
+desktop-file-validate izar.desktop
+```
+
+The raw file must contain 9,216 bytes. The build checks the exact length.
+Run the daily X11 suite to check the icon dimensions and default window class.

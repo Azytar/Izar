@@ -21,6 +21,8 @@ may change before 1.0. The 0.1.x line is reserved for compatible bug fixes.
 
 ### Added
 
+- IZAR now ships a scalable launcher icon. X11 windows also provide the
+  icon to taskbars and window switchers when launched from a shell.
 - [Configuration](docs/CONFIGURATION.md) supports imports, live reload,
   keyboard bindings, shell arguments and a child environment. Invalid edits
   leave the running configuration intact. Use Ctrl+Shift+R to retry.

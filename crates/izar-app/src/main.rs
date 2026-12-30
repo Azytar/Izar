@@ -1717,21 +1717,43 @@ fn set_size_hints(
     Ok(())
 }
 
-/// Publishes the window properties IZAR needs for correct desktop
-/// integration: `_NET_WM_PID` so launchers, taskbars, and tooling can map the
-/// window back to this process, `WM_CLASS` so the `.desktop` entry matches,
-/// and the cell-aligned size hints.
+// EWMH stores width, height, then row-major 0xAARRGGBB words. The
+// embedded BGRA raster avoids loading an SVG library or reading files at startup.
+const fn window_icon() -> [u32; 2 + 48 * 48] {
+    const PIXELS: &[u8; 48 * 48 * 4] = include_bytes!("../assets/izar-48.bgra");
+    let mut icon = [0; 2 + 48 * 48];
+    icon[0] = 48;
+    icon[1] = 48;
+    let mut i = 0;
+    while i < 48 * 48 {
+        let p = i * 4;
+        icon[i + 2] = u32::from_le_bytes([PIXELS[p], PIXELS[p + 1], PIXELS[p + 2], PIXELS[p + 3]]);
+        i += 1;
+    }
+    icon
+}
+
+/// Publish the process, icon, class and cell size hints before mapping.
 fn set_window_properties(
     connection: &XCBConnection,
     window: u32,
     geometry: &FontGeometry,
     class: &str,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let net_wm_pid = connection.intern_atom(false, b"_NET_WM_PID")?.reply()?.atom;
+    const ICON: [u32; 2 + 48 * 48] = window_icon();
+    let net_wm_pid = connection.intern_atom(false, b"_NET_WM_PID")?;
+    let net_wm_icon = connection.intern_atom(false, b"_NET_WM_ICON")?;
     connection.change_property32(
         PropMode::REPLACE,
         window,
-        net_wm_pid,
+        net_wm_icon.reply()?.atom,
+        AtomEnum::CARDINAL,
+        &ICON,
+    )?;
+    connection.change_property32(
+        PropMode::REPLACE,
+        window,
+        net_wm_pid.reply()?.atom,
         AtomEnum::CARDINAL,
         &[std::process::id()],
     )?;
