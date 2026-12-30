@@ -1274,14 +1274,8 @@ impl Grid {
                     self.row_mut(top + amount).expect("valid region").wrapped = false;
                 }
             }
-            if amount == region_height {
-                for logical in 0..self.height {
-                    self.reset_row_with_blank(logical, blank);
-                }
-            }
-            for logical in top..=bottom {
-                self.row_mut(logical).expect("valid region").dirty = true;
-            }
+            // All physical rows moved or were reset, regardless of the ring origin.
+            self.mark_all_dirty();
             return true;
         }
         let region_start = self.physical_row(top).expect("valid region row");
