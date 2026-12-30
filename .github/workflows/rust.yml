@@ -22,6 +22,7 @@ jobs:
       LP_NUM_THREADS: "2"
       RUST_TEST_THREADS: "2"
       IZAR_REQUIRE_GPU: "1"
+      IZAR_TEST_X11: "1"
       LANG: C.UTF-8
     steps:
       - uses: actions/checkout@v4

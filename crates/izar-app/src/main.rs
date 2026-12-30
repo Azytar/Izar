@@ -225,13 +225,17 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
     // connection alive until the renderer is dropped.
     let (presentation, _) = XCBConnection::connect(None)?;
     let raw_connection = presentation.as_raw_xcb_connection().cast();
-    let mut renderer = Renderer::new(
-        raw_connection,
-        window,
-        pixel_width,
-        pixel_height,
-        render_present_mode(config.window.present_mode),
-    )
+    // SAFETY: presentation was created before the renderer and stays
+    // connected until after the renderer and its XCB surface are dropped.
+    let mut renderer = unsafe {
+        Renderer::new(
+            raw_connection,
+            window,
+            pixel_width,
+            pixel_height,
+            render_present_mode(config.window.present_mode),
+        )
+    }
     .map_err(io::Error::other)?;
     renderer.set_glyph_offset(config.font.offset_x, config.font.offset_y);
     renderer.set_padding(config.window.padding_x, config.window.padding_y);
@@ -1062,7 +1066,7 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
                 Ok((next, sources, bindings, next_font))
             })();
             match candidate {
-                Ok((next, sources, bindings, next_font)) => {
+                Ok((mut next, sources, bindings, next_font)) => {
                     if next.window.max_fps != config.window.max_fps {
                         frame_pacer.set_max_fps(next.window.max_fps);
                     }
@@ -1070,6 +1074,7 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
                         && let Err(error) =
                             renderer.set_present_mode(render_present_mode(next.window.present_mode))
                     {
+                        next.window.present_mode = config.window.present_mode;
                         eprintln!("izar: present mode reload failed: {error}");
                     }
                     if next.font.size != config.font.size {

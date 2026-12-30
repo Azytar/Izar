@@ -17,6 +17,7 @@ ash = "0.38.0"
 bytemuck = { version = "1.25.0", features = ["derive"] }
 
 [dev-dependencies]
+x11rb = { version = "0.14.0", features = ["allow-unsafe-code"] }
 izar-config = { path = "../izar-config" }
 
 [lints]

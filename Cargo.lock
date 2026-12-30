@@ -228,6 +228,7 @@ dependencies = [
  "izar-config",
  "izar-core",
  "izar-text",
+ "x11rb",
 ]
 
 [[package]]

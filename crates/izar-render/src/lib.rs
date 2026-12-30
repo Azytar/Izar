@@ -14,6 +14,8 @@ use izar_core::{Cell, CellFlags, DEFAULT_COLOR, INDEXED_COLOR_TAG, RGB_COLOR_TAG
 use izar_text::{CACHE_FULL, Font, GlyphInfo, GlyphUpload};
 
 mod damage;
+#[cfg(test)]
+mod wsi_tests;
 
 use damage::{DamageJournal, PendingDamage, Update};
 
@@ -200,13 +202,31 @@ struct Frame {
     glyphs_dirty: Option<Range<usize>>,
 }
 
+// The owner also guards partial construction. Destroy it before its logical
+// device and only after the device has finished using its images.
 struct SwapchainState {
+    loader: ash::khr::swapchain::Device,
+    device: Device,
     handle: vk::SwapchainKHR,
     images: Vec<vk::Image>,
     views: Vec<vk::ImageView>,
-    format: vk::Format,
-    extent: vk::Extent2D,
-    present_mode: vk::PresentModeKHR,
+    ready: Vec<vk::Semaphore>,
+}
+
+impl Drop for SwapchainState {
+    fn drop(&mut self) {
+        // SAFETY: a partial chain was never submitted. Live chains are
+        // dropped only after waiting for the device in Renderer.
+        unsafe {
+            for semaphore in self.ready.drain(..) {
+                self.device.destroy_semaphore(semaphore, None);
+            }
+            for view in self.views.drain(..) {
+                self.device.destroy_image_view(view, None);
+            }
+            self.loader.destroy_swapchain(self.handle, None);
+        }
+    }
 }
 
 struct SurfaceContext<'a> {
@@ -534,12 +554,10 @@ pub struct Renderer {
     queue: vk::Queue,
     queue_family: u32,
     swapchain_loader: ash::khr::swapchain::Device,
-    swapchain: vk::SwapchainKHR,
-    swapchain_images: Vec<vk::Image>,
-    image_views: Vec<vk::ImageView>,
-    present_ready: Vec<vk::Semaphore>,
-    format: vk::Format,
-    extent: vk::Extent2D,
+    surface_info: vk::XcbSurfaceCreateInfoKHR<'static>,
+    recovering_surface: bool,
+    swap: Option<SwapchainState>,
+    active: SurfaceParameters,
     descriptor_layout: vk::DescriptorSetLayout,
     descriptor_pool: vk::DescriptorPool,
     pipeline_layout: vk::PipelineLayout,
@@ -574,7 +592,6 @@ pub struct Renderer {
     padding: [u32; 2],
     spacing: [i32; 2],
     present_mode: PresentMode,
-    active_present: vk::PresentModeKHR,
     gpu: Option<GpuTimestamps>,
     gpu_profile: Option<GpuFrameTimings>,
     /// Per-swapchain-image content generations and damage (WSI path only).
@@ -1221,7 +1238,11 @@ fn surface_cursor_visible(terminal: &Terminal, focused: bool, blink_on: bool) ->
 
 impl Renderer {
     /// Creates the XCB surface and a Vulkan 1.3 swapchain for an existing X11 window.
-    pub fn new(
+    ///
+    /// # Safety
+    /// The caller must keep the XCB connection valid for the lifetime of this
+    /// renderer, including any recreation of its surface.
+    pub unsafe fn new(
         connection: *mut std::ffi::c_void,
         window: u32,
         width: u32,
@@ -1286,8 +1307,10 @@ impl Renderer {
             surface,
             queue_family,
         };
-        let params = surface_parameters(&surface_context, width, height, present_mode)?;
-        let swap = create_swapchain(&surface_context, &params)?;
+        let params = surface_parameters(&surface_context, width, height, present_mode)
+            .map_err(vk_error("query initial surface"))?;
+        let swap = create_swapchain(&surface_context, &params, vk::SwapchainKHR::null())
+            .map_err(vk_error("create initial swapchain"))?;
         let swap_image_count = swap.images.len();
         let descriptor_layout = create_descriptor_layout(&device)?;
         let push_range = [vk::PushConstantRange::default()
@@ -1300,22 +1323,8 @@ impl Renderer {
             .push_constant_ranges(&push_range);
         let pipeline_layout = unsafe { device.create_pipeline_layout(&pipeline_layout_info, None) }
             .map_err(vk_error("Vulkan pipeline layout"))?;
-        let background_pipeline = create_pipeline(
-            &device,
-            pipeline_layout,
-            swap.format,
-            include_bytes!(concat!(env!("OUT_DIR"), "/background.vert.spv")),
-            include_bytes!(concat!(env!("OUT_DIR"), "/background.frag.spv")),
-            false,
-        )?;
-        let text_pipeline = create_pipeline(
-            &device,
-            pipeline_layout,
-            swap.format,
-            include_bytes!(concat!(env!("OUT_DIR"), "/text.vert.spv")),
-            include_bytes!(concat!(env!("OUT_DIR"), "/text.frag.spv")),
-            true,
-        )?;
+        let (background_pipeline, text_pipeline) =
+            create_window_pipelines(&device, pipeline_layout, params.format)?;
         let (atlas, atlas_memory, atlas_view, atlas_sampler) =
             create_atlas(&instance, &device, physical, vk::Format::R8_UNORM)?;
         let (color_atlas, color_atlas_memory, color_atlas_view, color_atlas_sampler) =
@@ -1333,7 +1342,6 @@ impl Renderer {
             color_atlas_view,
             color_sampler: color_atlas_sampler,
         })?;
-        let present_ready = create_present_semaphores(&device, swap.images.len())?;
         let uploader = create_atlas_uploader(&instance, &device, physical, queue_family)?;
         Ok(Self {
             _entry: entry,
@@ -1345,12 +1353,10 @@ impl Renderer {
             queue,
             queue_family,
             swapchain_loader,
-            swapchain: swap.handle,
-            swapchain_images: swap.images,
-            image_views: swap.views,
-            present_ready,
-            format: swap.format,
-            extent: swap.extent,
+            surface_info,
+            recovering_surface: false,
+            swap: Some(swap),
+            active: params,
             descriptor_layout,
             descriptor_pool,
             pipeline_layout,
@@ -1385,7 +1391,6 @@ impl Renderer {
             padding: [0; 2],
             spacing: [0; 2],
             present_mode,
-            active_present: swap.present_mode,
             gpu: None,
             gpu_profile: None,
             damage_journal: {
@@ -1480,6 +1485,11 @@ impl Renderer {
         measure: bool,
     ) -> Result<RenderTimings, String> {
         let mut timings = RenderTimings::default();
+        let extent = self.active.extent;
+        if self.swap.is_none() && !self.recreate_swapchain(extent.width, extent.height, true)? {
+            // Wait for the next ConfigureNotify when the surface has no area.
+            return Ok(timings);
+        }
         let started = measure.then(std::time::Instant::now);
         let (width, height) = {
             let grid = terminal.active_grid();
@@ -1512,13 +1522,11 @@ impl Renderer {
             self.gpu_profile = gpu.collect(&self.device, frame_index)?;
         }
         let started = measure.then(std::time::Instant::now);
+        let handle = self.swap.as_ref().expect("live swapchain").handle;
+        // SAFETY: handle belongs to this device and the frame fence has retired.
         let acquired = unsafe {
-            self.swapchain_loader.acquire_next_image(
-                self.swapchain,
-                0,
-                image_available,
-                vk::Fence::null(),
-            )
+            self.swapchain_loader
+                .acquire_next_image(handle, 0, image_available, vk::Fence::null())
         };
         timings.acquire = started.map(|start| start.elapsed());
         let (image_index, suboptimal) = match acquired {
@@ -1529,14 +1537,10 @@ impl Renderer {
                 timings.deferred = true;
                 return Ok(timings);
             }
-            Err(vk::Result::ERROR_OUT_OF_DATE_KHR) => {
-                let started = measure.then(std::time::Instant::now);
-                let rebuilt =
-                    self.recreate_swapchain(self.extent.width, self.extent.height, true)?;
-                timings.surface_rebuild = started.filter(|_| rebuilt).map(|start| start.elapsed());
+            Err(error) => {
+                self.handle_surface_error(error, measure, &mut timings)?;
                 return Ok(timings);
             }
-            Err(error) => return Err(format!("acquire swapchain image: {error:?}")),
         };
         let started = measure.then(std::time::Instant::now);
         if let Some(range) = self.glyphs_dirty.take() {
@@ -1583,6 +1587,7 @@ impl Renderer {
             }
         }
         let cursor_visible = self.cursor_visible(terminal, cursor_blink_on);
+        let swap = self.swap.as_ref().expect("acquired swapchain");
         let frame = &mut self.frames[frame_index];
         unsafe { self.device.reset_fences(&[frame.fence]) }
             .map_err(vk_error("reset frame fence"))?;
@@ -1681,9 +1686,9 @@ impl Renderer {
                             rect: vk::Rect2D {
                                 offset: vk::Offset2D { x: 0, y: y as i32 },
                                 extent: vk::Extent2D {
-                                    width: self.extent.width,
+                                    width: extent.width,
                                     height: ((bottom - top) * push.cell_height as u32)
-                                        .min(self.extent.height.saturating_sub(y)),
+                                        .min(extent.height.saturating_sub(y)),
                                 },
                             },
                             first_instance: top * width as u32,
@@ -1699,14 +1704,14 @@ impl Renderer {
                 &self.device,
                 frame,
                 &FrameDraw {
-                    image: self.swapchain_images[image_index as usize],
-                    view: self.image_views[image_index as usize],
+                    image: swap.images[image_index as usize],
+                    view: swap.views[image_index as usize],
                     background: self.background_pipeline,
                     text: self.text_pipeline,
                     layout: self.pipeline_layout,
                     push,
                     instances: count as u32,
-                    extent: self.extent,
+                    extent,
                     background_color,
                     draw_background,
                     final_layout: vk::ImageLayout::PRESENT_SRC_KHR,
@@ -1723,7 +1728,7 @@ impl Renderer {
             .semaphore(frame.image_available)
             .stage_mask(vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT)];
         let commands = [vk::CommandBufferSubmitInfo::default().command_buffer(frame.command)];
-        let present_semaphore = self.present_ready[image_index as usize];
+        let present_semaphore = swap.ready[image_index as usize];
         let signal = [vk::SemaphoreSubmitInfo::default()
             .semaphore(present_semaphore)
             .stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS)];
@@ -1737,7 +1742,7 @@ impl Renderer {
             .map_err(vk_error("submit frame"))?;
         self.damage_journal.drawn(image_index as usize);
         timings.record_submit = started.map(|start| start.elapsed());
-        let swaps = [self.swapchain];
+        let swaps = [handle];
         let indices = [image_index];
         let present = vk::PresentInfoKHR::default()
             .wait_semaphores(std::slice::from_ref(&present_semaphore))
@@ -1750,16 +1755,39 @@ impl Renderer {
         timings.present_call = started.map(|start| start.elapsed());
         self.frame_index = (self.frame_index + 1) % FRAMES;
         match present_status {
-            Ok(present_suboptimal) if !suboptimal && !present_suboptimal => {}
-            Ok(_) | Err(vk::Result::ERROR_OUT_OF_DATE_KHR | vk::Result::SUBOPTIMAL_KHR) => {
-                let started = measure.then(std::time::Instant::now);
-                let rebuilt =
-                    self.recreate_swapchain(self.extent.width, self.extent.height, true)?;
-                timings.surface_rebuild = started.filter(|_| rebuilt).map(|start| start.elapsed());
+            Ok(present_suboptimal) => {
+                self.recovering_surface = false;
+                if suboptimal || present_suboptimal {
+                    self.handle_surface_error(vk::Result::SUBOPTIMAL_KHR, measure, &mut timings)?;
+                }
             }
-            Err(error) => return Err(format!("present frame: {error:?}")),
+            Err(error) => self.handle_surface_error(error, measure, &mut timings)?,
         }
         Ok(timings)
+    }
+
+    fn handle_surface_error(
+        &mut self,
+        result: vk::Result,
+        measure: bool,
+        timings: &mut RenderTimings,
+    ) -> Result<(), String> {
+        let started = measure.then(std::time::Instant::now);
+        let extent = self.active.extent;
+        let rebuilt = match result {
+            vk::Result::ERROR_SURFACE_LOST_KHR => {
+                self.recover_surface(extent.width, extent.height)?
+            }
+            vk::Result::ERROR_OUT_OF_DATE_KHR | vk::Result::SUBOPTIMAL_KHR => {
+                self.recreate_swapchain(extent.width, extent.height, true)?
+            }
+            error => return Err(vk_error("acquire or present swapchain image")(error)),
+        };
+        timings.surface_rebuild = started.filter(|_| rebuilt).map(|start| start.elapsed());
+        // A discarded frame still owes the terminal a repaint. A suboptimal
+        // presentation succeeded, so don't continuously resubmit it.
+        timings.deferred = rebuilt && result != vk::Result::SUBOPTIMAL_KHR;
+        Ok(())
     }
 
     /// Requests a full upload without forgetting the Vulkan image layout.
@@ -1854,6 +1882,46 @@ impl Renderer {
     /// any image is acquired, so a reused swapchain can never leave a frame
     /// half-presented against a destroyed one.
     fn recreate_swapchain(&mut self, width: u32, height: u32, force: bool) -> Result<bool, String> {
+        match self.try_recreate(width, height, force) {
+            Err(SwapError::SurfaceLost) => self.recover_surface(width, height),
+            result => result.map_err(SwapError::message),
+        }
+    }
+
+    fn recover_surface(&mut self, width: u32, height: u32) -> Result<bool, String> {
+        if self.recovering_surface {
+            return Err("XCB surface lost again before a successful present".into());
+        }
+        self.recovering_surface = true;
+        // SAFETY: the caller keeps the presentation connection alive. Retire
+        // all use of the old chain before detaching its native surface.
+        unsafe { self.device.device_wait_idle() }
+            .map_err(vk_error("wait before surface recovery"))?;
+        self.swap.take();
+        let xcb = ash::khr::xcb_surface::Instance::new(&self._entry, &self.instance);
+        // SAFETY: the instance and stored XCB connection are still live.
+        let replacement = unsafe { xcb.create_xcb_surface(&self.surface_info, None) }
+            .map_err(vk_error("recreate XCB surface"))?;
+        let old = std::mem::replace(&mut self.surface, replacement);
+        // SAFETY: the old surface has no swapchains. Both surfaces belong to
+        // this instance and the new one has not been used for presentation.
+        let supported = unsafe {
+            self.surface_loader.destroy_surface(old, None);
+            self.surface_loader.get_physical_device_surface_support(
+                self.physical,
+                self.queue_family,
+                replacement,
+            )
+        }
+        .map_err(vk_error("check recovered XCB surface"))?;
+        if !supported {
+            return Err("queue cannot present to the recovered XCB surface".into());
+        }
+        self.try_recreate(width, height, true)
+            .map_err(SwapError::message)
+    }
+
+    fn try_recreate(&mut self, width: u32, height: u32, force: bool) -> Result<bool, SwapError> {
         let context = SurfaceContext {
             device: &self.device,
             surface_loader: &self.surface_loader,
@@ -1863,78 +1931,34 @@ impl Renderer {
             queue_family: self.queue_family,
         };
         let params = surface_parameters(&context, width, height, self.present_mode)?;
-        if !force
-            && params.present_mode == self.active_present
-            && swapchain_can_be_reused(
-                &params,
-                self.extent,
-                self.format,
-                self.swapchain_images.len(),
-            )
-        {
+        if !params.has_area() || (!force && self.swap.is_some() && params == self.active) {
             return Ok(false);
         }
-        // A surface reporting no area cannot back a swapchain. Keep the live one
-        // and let the next geometry event rebuild it once the surface is valid
-        // again; creating here would fail and, on the present path, return an
-        // error that takes the frontend down.
-        if params.extent.width == 0 || params.extent.height == 0 {
-            return Ok(false);
-        }
-        // The swapchain and its image views are still referenced by command
-        // buffers that may be pending, so all device work must retire first.
-        unsafe { self.device.device_wait_idle() }
-            .map_err(vk_error("wait before swapchain resize"))?;
-        let swap = create_swapchain(&context, &params)?;
-        let present_ready = create_present_semaphores(&self.device, swap.images.len())?;
-        let replacement_pipelines = if swap.format != self.format {
-            Some((
-                create_pipeline(
-                    &self.device,
-                    self.pipeline_layout,
-                    swap.format,
-                    include_bytes!(concat!(env!("OUT_DIR"), "/background.vert.spv")),
-                    include_bytes!(concat!(env!("OUT_DIR"), "/background.frag.spv")),
-                    false,
-                )?,
-                create_pipeline(
-                    &self.device,
-                    self.pipeline_layout,
-                    swap.format,
-                    include_bytes!(concat!(env!("OUT_DIR"), "/text.vert.spv")),
-                    include_bytes!(concat!(env!("OUT_DIR"), "/text.frag.spv")),
-                    true,
-                )?,
-            ))
-        } else {
-            None
-        };
-        unsafe {
-            for semaphore in self.present_ready.drain(..) {
-                self.device.destroy_semaphore(semaphore, None);
-            }
-            for view in self.image_views.drain(..) {
-                self.device.destroy_image_view(view, None);
-            }
-            self.swapchain_loader
-                .destroy_swapchain(self.swapchain, None);
-            if let Some((background, text)) = replacement_pipelines {
+        // SAFETY: no command buffer may reference the retiring views or pipelines.
+        unsafe { self.device.device_wait_idle() }?;
+        // Vulkan retires oldSwapchain even when creation fails. Never acquire
+        // from it again, including after a rejected configuration reload.
+        let previous = self.swap.take();
+        let old = previous
+            .as_ref()
+            .map_or(vk::SwapchainKHR::null(), |swap| swap.handle);
+        let swap = create_swapchain(&context, &params, old)?;
+        drop(previous);
+        if params.format != self.active.format {
+            let (background, text) =
+                create_window_pipelines(&self.device, self.pipeline_layout, params.format)
+                    .map_err(SwapError::Other)?;
+            // SAFETY: the device is idle and both replacements are complete.
+            unsafe {
                 self.device.destroy_pipeline(self.background_pipeline, None);
                 self.device.destroy_pipeline(self.text_pipeline, None);
-                self.background_pipeline = background;
-                self.text_pipeline = text;
             }
+            self.background_pipeline = background;
+            self.text_pipeline = text;
         }
-        self.swapchain = swap.handle;
-        self.swapchain_images = swap.images;
-        self.image_views = swap.views;
-        self.present_ready = present_ready;
-        self.format = swap.format;
-        self.extent = swap.extent;
-        self.active_present = swap.present_mode;
-        // A new swapchain (possibly with a different image count) starts from
-        // unknown contents: the next acquire is a full redraw.
-        self.damage_journal.reset(self.swapchain_images.len());
+        self.damage_journal.reset(swap.images.len());
+        self.active = params;
+        self.swap = Some(swap);
         Ok(true)
     }
 
@@ -1947,8 +1971,10 @@ impl Renderer {
         if self.present_mode == mode {
             return Ok(false);
         }
-        self.present_mode = mode;
-        self.recreate_swapchain(self.extent.width, self.extent.height, true)
+        let previous = std::mem::replace(&mut self.present_mode, mode);
+        let extent = self.active.extent;
+        self.recreate_swapchain(extent.width, extent.height, true)
+            .inspect_err(|_| self.present_mode = previous)
     }
 
     fn prepare_grid(
@@ -2697,9 +2723,7 @@ impl Drop for Renderer {
                 self.device.destroy_semaphore(frame.image_available, None);
                 self.device.destroy_command_pool(frame.command_pool, None);
             }
-            for semaphore in self.present_ready.drain(..) {
-                self.device.destroy_semaphore(semaphore, None);
-            }
+            self.swap.take();
             self.device
                 .destroy_descriptor_pool(self.descriptor_pool, None);
             self.device.destroy_pipeline(self.text_pipeline, None);
@@ -2716,11 +2740,6 @@ impl Drop for Renderer {
             self.device.destroy_image_view(self.color_atlas_view, None);
             self.device.destroy_image(self.color_atlas, None);
             self.device.free_memory(self.color_atlas_memory, None);
-            for view in self.image_views.drain(..) {
-                self.device.destroy_image_view(view, None);
-            }
-            self.swapchain_loader
-                .destroy_swapchain(self.swapchain, None);
             self.device.destroy_device(None);
             self.surface_loader.destroy_surface(self.surface, None);
             self.instance.destroy_instance(None);
@@ -2778,13 +2797,44 @@ fn choose_device(
 /// `width`/`height` are only a hint for surfaces that report no fixed extent,
 /// which is why a redundant `ConfigureNotify` cannot be recognised from the
 /// numbers the caller passes in. These are the values the surface decides.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct SurfaceParameters {
     extent: vk::Extent2D,
     format: vk::Format,
     color_space: vk::ColorSpaceKHR,
     image_count: u32,
     pre_transform: vk::SurfaceTransformFlagsKHR,
+    composite_alpha: vk::CompositeAlphaFlagsKHR,
     present_mode: vk::PresentModeKHR,
+}
+
+impl SurfaceParameters {
+    fn has_area(self) -> bool {
+        self.extent.width != 0 && self.extent.height != 0
+    }
+}
+
+enum SwapError {
+    SurfaceLost,
+    Other(String),
+}
+
+impl From<vk::Result> for SwapError {
+    fn from(result: vk::Result) -> Self {
+        match result {
+            vk::Result::ERROR_SURFACE_LOST_KHR => Self::SurfaceLost,
+            error => Self::Other(vk_error("rebuild swapchain")(error)),
+        }
+    }
+}
+
+impl SwapError {
+    fn message(self) -> String {
+        match self {
+            Self::SurfaceLost => "replacement XCB surface lost".into(),
+            Self::Other(message) => message,
+        }
+    }
 }
 
 /// Queries the surface for the parameters a swapchain would be created with.
@@ -2797,7 +2847,7 @@ fn surface_parameters(
     width: u32,
     height: u32,
     requested: PresentMode,
-) -> Result<SurfaceParameters, String> {
+) -> Result<SurfaceParameters, vk::Result> {
     let SurfaceContext {
         device: _,
         surface_loader,
@@ -2807,16 +2857,14 @@ fn surface_parameters(
         queue_family: _,
     } = context;
     let caps =
-        unsafe { surface_loader.get_physical_device_surface_capabilities(*physical, *surface) }
-            .map_err(vk_error("query surface capabilities"))?;
+        unsafe { surface_loader.get_physical_device_surface_capabilities(*physical, *surface) }?;
     let formats =
-        unsafe { surface_loader.get_physical_device_surface_formats(*physical, *surface) }
-            .map_err(vk_error("query surface formats"))?;
+        unsafe { surface_loader.get_physical_device_surface_formats(*physical, *surface) }?;
     let selected_format = formats
         .iter()
         .find(|item| item.format == vk::Format::B8G8R8A8_UNORM)
         .or(formats.first())
-        .ok_or("XCB surface has no supported image format")?;
+        .ok_or(vk::Result::ERROR_FORMAT_NOT_SUPPORTED)?;
     let extent = if caps.current_extent.width != u32::MAX {
         caps.current_extent
     } else {
@@ -2831,8 +2879,7 @@ fn surface_parameters(
         caps.max_image_count
     });
     let modes =
-        unsafe { surface_loader.get_physical_device_surface_present_modes(*physical, *surface) }
-            .map_err(vk_error("query surface present modes"))?;
+        unsafe { surface_loader.get_physical_device_surface_present_modes(*physical, *surface) }?;
     // FIFO is mandatory for every surface; anything else must be advertised.
     let present_mode = if modes.contains(&requested.vulkan()) {
         requested.vulkan()
@@ -2845,32 +2892,24 @@ fn surface_parameters(
         color_space: selected_format.color_space,
         image_count,
         pre_transform: caps.current_transform,
+        composite_alpha: [
+            vk::CompositeAlphaFlagsKHR::OPAQUE,
+            vk::CompositeAlphaFlagsKHR::INHERIT,
+            vk::CompositeAlphaFlagsKHR::PRE_MULTIPLIED,
+            vk::CompositeAlphaFlagsKHR::POST_MULTIPLIED,
+        ]
+        .into_iter()
+        .find(|alpha| caps.supported_composite_alpha.contains(*alpha))
+        .ok_or(vk::Result::ERROR_FORMAT_NOT_SUPPORTED)?,
         present_mode,
     })
-}
-
-/// Decides whether the live swapchain can back another frame for `params`.
-///
-/// Pure, so the invariant is testable without a GPU: the swapchain is only
-/// reusable when the surface would create an identical one, and a surface that
-/// currently reports no area can never back a swapchain at all.
-fn swapchain_can_be_reused(
-    params: &SurfaceParameters,
-    extent: vk::Extent2D,
-    format: vk::Format,
-    images: usize,
-) -> bool {
-    params.extent.width != 0
-        && params.extent.height != 0
-        && params.extent == extent
-        && params.format == format
-        && params.image_count == images as u32
 }
 
 fn create_swapchain(
     context: &SurfaceContext<'_>,
     params: &SurfaceParameters,
-) -> Result<SwapchainState, String> {
+    old: vk::SwapchainKHR,
+) -> Result<SwapchainState, vk::Result> {
     let SurfaceContext {
         device,
         surface_loader: _,
@@ -2891,15 +2930,24 @@ fn create_swapchain(
         .image_sharing_mode(vk::SharingMode::EXCLUSIVE)
         .queue_family_indices(&families)
         .pre_transform(params.pre_transform)
-        .composite_alpha(vk::CompositeAlphaFlagsKHR::OPAQUE)
+        .old_swapchain(old)
+        .composite_alpha(params.composite_alpha)
         .present_mode(params.present_mode)
         .clipped(true);
-    let swapchain =
-        unsafe { loader.create_swapchain(&info, None) }.map_err(vk_error("create swapchain"))?;
-    let images = unsafe { loader.get_swapchain_images(swapchain) }
-        .map_err(vk_error("get swapchain images"))?;
-    let mut views = Vec::new();
-    for image in &images {
+    // SAFETY: the caller has drained the old chain, if any. The new owner
+    // guards every successfully created handle through all early returns.
+    let handle = unsafe { loader.create_swapchain(&info, None) }?;
+    let mut swap = SwapchainState {
+        loader: (*loader).clone(),
+        device: (*device).clone(),
+        handle,
+        images: Vec::new(),
+        views: Vec::new(),
+        ready: Vec::new(),
+    };
+    // SAFETY: the owner keeps the new handle alive for the entire query.
+    swap.images = unsafe { loader.get_swapchain_images(handle) }?;
+    for image in &swap.images {
         let view_info = vk::ImageViewCreateInfo::default()
             .image(*image)
             .view_type(vk::ImageViewType::TYPE_2D)
@@ -2910,19 +2958,15 @@ fn create_swapchain(
                     .level_count(1)
                     .layer_count(1),
             );
-        views.push(
-            unsafe { device.create_image_view(&view_info, None) }
-                .map_err(vk_error("create swapchain image view"))?,
-        );
+        // SAFETY: each image belongs to this chain. The owner destroys
+        // the views and per-image semaphores before the chain.
+        unsafe {
+            swap.views.push(device.create_image_view(&view_info, None)?);
+            swap.ready
+                .push(device.create_semaphore(&vk::SemaphoreCreateInfo::default(), None)?);
+        }
     }
-    Ok(SwapchainState {
-        handle: swapchain,
-        images,
-        views,
-        format: params.format,
-        extent: params.extent,
-        present_mode: params.present_mode,
-    })
+    Ok(swap)
 }
 
 fn create_descriptor_layout(device: &Device) -> Result<vk::DescriptorSetLayout, String> {
@@ -2953,6 +2997,34 @@ fn create_descriptor_layout(device: &Device) -> Result<vk::DescriptorSetLayout, 
         .map_err(vk_error("create descriptor layout"))
 }
 
+fn create_window_pipelines(
+    device: &Device,
+    layout: vk::PipelineLayout,
+    format: vk::Format,
+) -> Result<(vk::Pipeline, vk::Pipeline), String> {
+    let background = create_pipeline(
+        device,
+        layout,
+        format,
+        include_bytes!(concat!(env!("OUT_DIR"), "/background.vert.spv")),
+        include_bytes!(concat!(env!("OUT_DIR"), "/background.frag.spv")),
+        false,
+    )?;
+    let text = create_pipeline(
+        device,
+        layout,
+        format,
+        include_bytes!(concat!(env!("OUT_DIR"), "/text.vert.spv")),
+        include_bytes!(concat!(env!("OUT_DIR"), "/text.frag.spv")),
+        true,
+    )
+    .inspect_err(|_| {
+        // SAFETY: the first pipeline has never been submitted.
+        unsafe { device.destroy_pipeline(background, None) };
+    })?;
+    Ok((background, text))
+}
+
 fn create_pipeline(
     device: &Device,
     layout: vk::PipelineLayout,
@@ -2978,6 +3050,10 @@ fn create_pipeline(
             None,
         )
     }
+    .inspect_err(|_| {
+        // SAFETY: no pipeline has used the vertex module yet.
+        unsafe { device.destroy_shader_module(vert, None) };
+    })
     .map_err(vk_error("create fragment shader"))?;
     let entry = c"main";
     let stages = [
@@ -3034,7 +3110,13 @@ fn create_pipeline(
     let result =
         unsafe { device.create_graphics_pipelines(vk::PipelineCache::null(), &info, None) }
             .map(|pipelines| pipelines[0])
-            .map_err(|(_, error)| format!("create graphics pipeline: {error:?}"));
+            .map_err(|(partial, error)| {
+                for pipeline in partial {
+                    // SAFETY: any successful partial result is unused.
+                    unsafe { device.destroy_pipeline(pipeline, None) };
+                }
+                format!("create graphics pipeline: {error:?}")
+            });
     unsafe {
         device.destroy_shader_module(vert, None);
         device.destroy_shader_module(frag, None);
@@ -3058,19 +3140,6 @@ fn create_descriptor_pool(device: &Device) -> Result<vk::DescriptorPool, String>
         .pool_sizes(&sizes);
     unsafe { device.create_descriptor_pool(&info, None) }
         .map_err(vk_error("create descriptor pool"))
-}
-
-fn create_present_semaphores(
-    device: &Device,
-    image_count: usize,
-) -> Result<Vec<vk::Semaphore>, String> {
-    let info = vk::SemaphoreCreateInfo::default();
-    (0..image_count)
-        .map(|_| {
-            unsafe { device.create_semaphore(&info, None) }
-                .map_err(vk_error("create swapchain presentation semaphore"))
-        })
-        .collect()
 }
 
 fn create_frames(setup: FrameSetup<'_>) -> Result<Vec<Frame>, String> {
@@ -4077,141 +4146,62 @@ mod tests {
             color_space: vk::ColorSpaceKHR::SRGB_NONLINEAR,
             image_count: images,
             pre_transform: vk::SurfaceTransformFlagsKHR::IDENTITY,
+            composite_alpha: vk::CompositeAlphaFlagsKHR::OPAQUE,
             present_mode: vk::PresentModeKHR::FIFO,
         }
     }
 
     #[test]
-    fn identical_surface_parameters_reuse_the_live_swapchain() {
-        // A redundant ConfigureNotify must not destroy and recreate the very
-        // swapchain it already owns; this is the point of the check.
-        let params = test_params((900, 680), 4);
-        assert!(
-            swapchain_can_be_reused(
-                &params,
-                vk::Extent2D {
-                    width: 900,
-                    height: 680
-                },
-                vk::Format::B8G8R8A8_UNORM,
-                4,
-            ),
-            "same extent, format, and image count must reuse the swapchain"
-        );
-    }
-
-    #[test]
-    fn every_changing_surface_parameter_forces_a_recreation() {
-        let params = test_params((900, 680), 4);
-        let extent = vk::Extent2D {
-            width: 900,
-            height: 680,
-        };
-        // Extent change in either axis.
-        assert!(!swapchain_can_be_reused(
-            &params,
-            vk::Extent2D {
-                width: 901,
-                height: 680
+    fn every_swapchain_creation_parameter_participates_in_reuse() {
+        let live = test_params((900, 680), 4);
+        assert_eq!(live, test_params((900, 680), 4));
+        for changed in [
+            test_params((901, 680), 4),
+            test_params((900, 681), 4),
+            test_params((900, 680), 3),
+            SurfaceParameters {
+                format: vk::Format::R8G8B8A8_UNORM,
+                ..live
             },
-            params.format,
-            4
-        ));
-        assert!(!swapchain_can_be_reused(
-            &params,
-            vk::Extent2D {
-                width: 900,
-                height: 681
+            SurfaceParameters {
+                color_space: vk::ColorSpaceKHR::DISPLAY_P3_NONLINEAR_EXT,
+                ..live
             },
-            params.format,
-            4
-        ));
-        // Format change, which also drives pipeline recreation.
-        assert!(!swapchain_can_be_reused(
-            &params,
-            extent,
-            vk::Format::R8G8B8A8_UNORM,
-            4
-        ));
-        // The driver may hand out a different image count, which has to be
-        // matched by `present_ready` or present indexes out of bounds.
-        assert!(!swapchain_can_be_reused(&params, extent, params.format, 3));
-        assert!(!swapchain_can_be_reused(&params, extent, params.format, 5));
-    }
-
-    #[test]
-    fn zero_area_surfaces_never_reuse_or_recreate() {
-        // A surface with no area cannot back a swapchain, so the live one is
-        // kept until geometry returns. Counting it as "different" would make
-        // the renderer try to create an invalid swapchain.
-        for (w, h) in [(0, 680), (900, 0), (0, 0)] {
-            let params = test_params((w, h), 4);
-            assert!(
-                !swapchain_can_be_reused(&params, params.extent, params.format, 4),
-                "{w}x{h} is not a usable swapchain extent"
-            );
+            SurfaceParameters {
+                pre_transform: vk::SurfaceTransformFlagsKHR::ROTATE_90,
+                ..live
+            },
+            SurfaceParameters {
+                present_mode: vk::PresentModeKHR::MAILBOX,
+                ..live
+            },
+            SurfaceParameters {
+                composite_alpha: vk::CompositeAlphaFlagsKHR::INHERIT,
+                ..live
+            },
+        ] {
+            assert_ne!(live, changed);
         }
     }
 
     #[test]
-    fn redundant_configure_notice_sequence_makes_no_progress() {
-        // The observed transition: several ConfigureNotify carrying the same
-        // geometry, then a real change, then the same geometry again. Only the
-        // steps where a surface parameter actually differs may recreate.
-        let steps = [
-            ((900u32, 680u32), 4u32),
-            ((900, 680), 4),
-            ((900, 680), 4),
-            ((700, 500), 4),
-            ((700, 500), 4),
-            ((700, 500), 4),
-            ((900, 680), 4),
-        ];
-        let (mut live_extent, mut live_images) = (
-            vk::Extent2D {
-                width: 0,
-                height: 0,
-            },
-            0usize,
-        );
-        let mut recreations = 0;
-        for &((w, h), images) in &steps {
-            let params = test_params((w, h), images);
-            if !swapchain_can_be_reused(
-                &params,
-                live_extent,
-                vk::Format::B8G8R8A8_UNORM,
-                live_images,
-            ) && params.extent.width != 0
-                && params.extent.height != 0
-            {
-                recreations += 1;
-                live_extent = params.extent;
-                live_images = params.image_count as usize;
-            }
+    fn zero_area_surfaces_wait_for_geometry() {
+        for extent in [(0, 680), (900, 0), (0, 0)] {
+            assert!(!test_params(extent, 4).has_area());
         }
-        // 7 events, 3 distinct geometries -> exactly 3 recreations.
-        assert_eq!(recreations, 3, "only real geometry changes may recreate");
+        assert!(test_params((1, 1), 4).has_area());
     }
 
     #[test]
-    fn stale_cached_extent_still_recreates_when_the_surface_moved() {
-        // A ConfigureNotify can arrive whose requested size equals the live one
-        // while the surface has already moved on; the cached extent is stale, so
-        // the reuse check must reject it and rebuild.
-        let params = test_params((700, 500), 4);
-        assert!(
-            !swapchain_can_be_reused(
-                &params,
-                vk::Extent2D {
-                    width: 1133,
-                    height: 1024
-                },
-                params.format,
-                4,
-            ),
-            "a stale cached extent must not be reused"
-        );
+    fn surface_recovery_does_not_swallow_device_loss() {
+        assert!(matches!(
+            SwapError::from(vk::Result::ERROR_SURFACE_LOST_KHR),
+            SwapError::SurfaceLost
+        ));
+        assert!(matches!(
+            SwapError::from(vk::Result::ERROR_DEVICE_LOST),
+            SwapError::Other(_)
+        ));
     }
 
     #[test]
