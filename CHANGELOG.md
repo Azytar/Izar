@@ -9,6 +9,8 @@ may change before 1.0. The 0.1.x line is reserved for compatible bug fixes.
 
 - IZAR no longer spins while a running child has temporarily closed all
   terminal streams. Output resumes when the child reopens its terminal.
+- Pasting a selection copied in the same window works above 32 KiB up to
+  the configured paste limit, including when bracketed paste is enabled.
 
 ## [0.2.0] - 2026-12-30
 

@@ -538,16 +538,22 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
                                                 )?;
                                             }
                                         }
-                                        BindingAction::Paste => clipboard.request_paste(
-                                            &connection,
-                                            window,
-                                            clipboard.clipboard_atom,
-                                        )?,
-                                        BindingAction::PasteSelection => clipboard.request_paste(
-                                            &connection,
-                                            window,
-                                            clipboard.primary_atom,
-                                        )?,
+                                        BindingAction::Paste => {
+                                            invalidated |= clipboard.request_paste(
+                                                &connection,
+                                                clipboard.clipboard_atom,
+                                                &mut terminal,
+                                                &mut input,
+                                            )?;
+                                        }
+                                        BindingAction::PasteSelection => {
+                                            invalidated |= clipboard.request_paste(
+                                                &connection,
+                                                clipboard.primary_atom,
+                                                &mut terminal,
+                                                &mut input,
+                                            )?;
+                                        }
                                         BindingAction::ScrollPageUp => {
                                             terminal.page_up();
                                             invalidated = true;
@@ -631,10 +637,11 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
                                     && button.detail == 2
                                 {
                                     // X11 convention: middle click pastes PRIMARY.
-                                    clipboard.request_paste(
+                                    invalidated |= clipboard.request_paste(
                                         &connection,
-                                        window,
                                         clipboard.primary_atom,
+                                        &mut terminal,
+                                        &mut input,
                                     )?;
                                 } else if modes.mouse_tracking == MouseTracking::Off
                                     && button.detail == 1
@@ -851,10 +858,7 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
                                 if let Some(bytes) =
                                     clipboard.receive_paste(&connection, window, notify.property)?
                                 {
-                                    let paste = terminal.encode_paste(&bytes);
-                                    // A paste is input: show where it lands.
-                                    terminal.jump_to_bottom();
-                                    input.push(&paste);
+                                    enqueue_paste(&mut terminal, &mut input, &bytes);
                                     invalidated = true;
                                 }
                             }
@@ -1815,6 +1819,11 @@ impl OutgoingSelection {
     }
 }
 
+fn enqueue_paste(terminal: &mut Terminal, input: &mut input::Input, bytes: &[u8]) {
+    terminal.jump_to_bottom();
+    input.push(&terminal.encode_paste(bytes));
+}
+
 struct Clipboard {
     owner_window: u32,
     max_paste_bytes: usize,
@@ -1874,22 +1883,38 @@ impl Clipboard {
         Ok(())
     }
 
+    /// Returns true when a local paste needs an immediate repaint.
     fn request_paste(
         &self,
         connection: &XCBConnection,
-        window: u32,
         selection: u32,
-    ) -> Result<(), Box<dyn std::error::Error>> {
+        terminal: &mut Terminal,
+        input: &mut input::Input,
+    ) -> Result<bool, Box<dyn std::error::Error>> {
+        // An old local copy may have been superseded by a different owner.
+        // If we still own the selection, avoid an INCR transfer to ourselves.
+        if connection.get_selection_owner(selection)?.reply()?.owner == self.owner_window {
+            let bytes = if selection == self.clipboard_atom {
+                &self.clipboard_contents
+            } else {
+                &self.primary_contents
+            };
+            if bytes.len() > self.max_paste_bytes {
+                return Ok(false);
+            }
+            enqueue_paste(terminal, input, bytes);
+            return Ok(true);
+        }
         connection
             .convert_selection(
-                window,
+                self.owner_window,
                 selection,
                 self.utf8_atom,
                 self.property_atom,
                 x11rb::CURRENT_TIME,
             )?
             .check()?;
-        Ok(())
+        Ok(false)
     }
 
     fn respond(
@@ -2378,6 +2403,39 @@ mod tests {
         }
     }
 
+    fn check_local_paste(connection: &XCBConnection, clipboard: &mut Clipboard) {
+        let mut terminal = Terminal::new(80, 24).unwrap();
+        terminal.process(b"\x1b[?2004h");
+        let mut input = input::Input::default();
+        let window = clipboard.owner_window;
+        let selection = clipboard.clipboard_atom;
+        let limit = clipboard.max_paste_bytes;
+        for length in [SELECTION_CHUNK_BYTES + 1, limit, limit + 1] {
+            let mut bytes = vec![b'x'; length];
+            bytes[0] = 0x1b;
+            clipboard
+                .set_text(connection, window, selection, &bytes)
+                .unwrap();
+            let accepted = clipboard
+                .request_paste(connection, selection, &mut terminal, &mut input)
+                .unwrap();
+            assert_eq!(accepted, length <= limit);
+            let mut pasted = Vec::new();
+            input
+                .flush(|chunk| {
+                    pasted.extend_from_slice(chunk);
+                    Ok(chunk.len())
+                })
+                .unwrap();
+            if accepted {
+                assert_eq!(pasted, terminal.encode_paste(&bytes));
+            } else {
+                assert!(pasted.is_empty());
+            }
+            assert!(clipboard.outgoing.is_empty());
+        }
+    }
+
     #[test]
     fn clipboard_serves_large_x11_selection_using_incr() {
         let (Ok((owner, owner_screen)), Ok((recipient, recipient_screen))) =
@@ -2444,6 +2502,7 @@ mod tests {
         clipboard
             .set_text(&owner, owner_window, clipboard.clipboard_atom, b"old copy")
             .unwrap();
+        check_local_paste(&owner, &mut clipboard);
         for length in [64 * 1024 + 1, 2 * 1024 * 1024 + 17] {
             let expected: Vec<u8> = (0..length).map(|index| (index % 251) as u8).collect();
             clipboard
