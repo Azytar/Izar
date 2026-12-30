@@ -352,9 +352,6 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
     let mut buffer = [0u8; 16 * 1024];
 
     while running {
-        // One clock snapshot and one metrics value per pass; window, font and
-        // config are fixed here and only change at the end of the pass.
-        let now = std::time::Instant::now();
         let cell_metrics = configured_metrics(&font, &config);
         let mut pending_resize = None;
         // XKB/property replies can read X events into XCB while emptying the
@@ -367,6 +364,7 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
             };
             1
         } else {
+            let now = std::time::Instant::now();
             // SAFETY: events holds exactly the advertised writable entries.
             unsafe {
                 libc::epoll_wait(
@@ -480,7 +478,11 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
                                 pointer_hidden = true;
                                 last_typing = std::time::Instant::now();
                                 input_pending.get_or_insert_with(std::time::Instant::now);
-                                set_periodic_timer(timer, config.cursor.blink_interval_ms)?;
+                                // Restart only an active blink cycle. The policy at
+                                // the end of this pass handles rearming after idle.
+                                if blink_armed_ms != 0 {
+                                    set_periodic_timer(timer, blink_armed_ms)?;
+                                }
                                 let (sym, mut modifiers) = keyboard.key(&key);
                                 if let Some(mask) = enhanced_keys::modifier_mask(sym) {
                                     modifiers |= mask;
@@ -1146,6 +1148,9 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
             pointer_hidden && config.mouse.hide_when_typing,
             terminal.modes().mouse_tracking != MouseTracking::Off,
         )?;
+        // The wait and the PTY drain may have crossed a frame deadline.
+        // Timestamp this decision after both, including on the first idle key.
+        let now = std::time::Instant::now();
         let synchronized = if terminal.modes().synchronized_output || sync_gate.active() {
             sync_gate.update(terminal.modes().synchronized_output, now)
         } else {

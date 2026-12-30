@@ -3,6 +3,7 @@
 
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -25,7 +26,11 @@ def main():
     with tempfile.TemporaryDirectory(prefix="izar-input-") as directory:
         root = Path(directory)
         (root / "izar").mkdir()
-        (root / "izar" / "config.toml").write_text("[window]\ncolumns = 40\nlines = 12\npadding_x = 3\npadding_y = 5\n")
+        blink_ms = 437
+        (root / "izar" / "config.toml").write_text(
+            "[window]\ncolumns = 40\nlines = 12\npadding_x = 3\npadding_y = 5\n"
+            f"[cursor]\nblink = true\nblink_interval_ms = {blink_ms}\n"
+        )
         control = root / "control"
         os.mkfifo(control)
         keys = root / "keys"
@@ -93,6 +98,19 @@ with open({str(keys)!r}, "wb", buffering=0) as output:
                     time.sleep(0.1)
                     actual = keys.read_bytes()
                     assert actual[:start] == expected and actual[start:] and set(actual[start:]) == {ord("a")}, actual
+                    # The helper hid its cursor before signalling readiness.
+                    # Typing must not arm an otherwise idle blink timer.
+                    intervals = []
+                    for fd in Path(f"/proc/{app.pid}/fdinfo").iterdir():
+                        try:
+                            info = fd.read_text()
+                        except FileNotFoundError:
+                            continue  # A transient descriptor closed during enumeration.
+                        match = re.search(r"it_interval:\s*\((\d+),\s*(\d+)\)", info)
+                        if match:
+                            intervals.append(tuple(map(int, match.groups())))
+                    assert intervals and (0, blink_ms * 1_000_000) not in intervals, intervals
+                    print("PASS: hidden cursor stays disarmed after typing")
                     print("PASS: cancelled/restarted Compose, Ctrl cancellation, modifiers and held/repeated keys")
 
                 if selected in ("all", "drag"):
