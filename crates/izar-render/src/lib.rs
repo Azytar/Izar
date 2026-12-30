@@ -587,6 +587,7 @@ pub struct Renderer {
     frame_index: usize,
     uploader: AtlasUploader,
     gpu_cells: Vec<GpuCell>,
+    rebuild_rows: Vec<usize>,
     background_coverage: BackgroundCoverage,
     gpu_glyphs: Vec<GpuGlyph>,
     atlas_initialized: bool,
@@ -1406,6 +1407,7 @@ impl Renderer {
             frame_index: 0,
             uploader,
             gpu_cells: Vec::new(),
+            rebuild_rows: Vec::new(),
             background_coverage: BackgroundCoverage::default(),
             gpu_glyphs: vec![GpuGlyph::zeroed()],
             atlas_initialized: false,
@@ -2044,12 +2046,21 @@ impl Renderer {
                 if let Some(upload) = font.glyph('\u{fffd}', false, false)?.2 {
                     self.pending_glyph_uploads.push(upload);
                 }
-                let dirty = rows_to_rebuild(height, terminal.take_dirty_rows(), grid_rebuilt);
+                let mut dirty = std::mem::take(&mut self.rebuild_rows);
+                terminal.take_dirty_rows_into(&mut dirty);
+                let dirty = rows_to_rebuild(height, dirty, grid_rebuilt);
+                if dirty.is_empty() {
+                    self.rebuild_rows = dirty;
+                    return Ok(());
+                }
+                // Identical ASCII cells share glyph metadata within this pass.
+                // Reset on every atlas retry. Underlines are resolved separately.
+                let mut ascii = [None; 128];
                 // Reused across every contextual cell of this pass: shaping
                 // context fills them without allocating per cell.
                 let mut pre_context = String::new();
                 let mut post_context = String::new();
-                for row in dirty {
+                for &row in &dirty {
                     let mut changed = grid_rebuilt;
                     let mut painted = 0;
                     // HYPERNOVA opF: resolve the viewport row once per row,
@@ -2077,8 +2088,21 @@ impl Renderer {
                         } else {
                             None
                         };
-                        let mut next =
-                            self.convert_cell(cell, grapheme, context, font, replacement)?;
+                        let plain = ch.is_ascii() && grapheme.is_none() && context.is_none();
+                        let mut next = if plain {
+                            let slot = &mut ascii[ch as usize];
+                            match *slot {
+                                Some((previous, gpu)) if previous == cell => gpu,
+                                _ => {
+                                    let gpu =
+                                        self.convert_cell(cell, None, None, font, replacement)?;
+                                    *slot = Some((cell, gpu));
+                                    gpu
+                                }
+                            }
+                        } else {
+                            self.convert_cell(cell, grapheme, context, font, replacement)?
+                        };
                         next.underline_color = visible
                             .and_then(|visible| visible.underline_color_at(column))
                             .map_or(u32::MAX, |value| color(&self.palette, value, true));
@@ -2100,6 +2124,7 @@ impl Renderer {
                     }
                     self.background_coverage.update_row(row, painted);
                 }
+                self.rebuild_rows = dirty;
                 Ok(())
             })();
             match result {
@@ -3960,11 +3985,12 @@ fn vk_error(context: &'static str) -> impl FnOnce(vk::Result) -> String {
 /// blank grid for the rest of the process. So a stale cache forces a full
 /// rebuild from the viewport instead of relying on the changed-row set.
 pub(crate) fn rows_to_rebuild(height: usize, dirty: Vec<usize>, cache_invalid: bool) -> Vec<usize> {
+    let mut dirty = dirty;
     if cache_invalid {
-        (0..height).collect()
-    } else {
-        dirty
+        dirty.clear();
+        dirty.extend(0..height);
     }
+    dirty
 }
 
 #[cfg(test)]

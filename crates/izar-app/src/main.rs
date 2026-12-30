@@ -2144,12 +2144,14 @@ fn resize(
             .resize(width, height)
             .map_err(|error| io::Error::other(format!("terminal resize: {error:?}")))?;
     }
-    // One ioctl per real change: repeated ConfigureNotify events for the
-    // same geometry must not resend SIGWINCH to the child.
-    if *last_winsize != winsize {
-        pty.resize(winsize)?;
-        *last_winsize = winsize;
+    // A window move can deliver ConfigureNotify without resizing. Avoid
+    // querying surface formats and present modes for identical geometry.
+    // The caller still repaints and handles out-of-date swapchains.
+    if *last_winsize == winsize {
+        return Ok(());
     }
+    pty.resize(winsize)?;
+    *last_winsize = winsize;
     let surface_rebuild = renderer
         .resize_with_timings(
             u32::from(event.width).max(1),

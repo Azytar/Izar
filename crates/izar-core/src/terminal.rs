@@ -632,6 +632,11 @@ impl Terminal {
         self.grid.active_mut().take_dirty_rows()
     }
 
+    /// Replace the supplied list with the active grid's pending row uploads.
+    pub fn take_dirty_rows_into(&mut self, rows: &mut Vec<usize>) {
+        self.grid.active_mut().take_dirty_rows_into(rows);
+    }
+
     pub fn scroll_region(&self) -> (usize, usize) {
         (self.top_margin, self.bottom_margin)
     }

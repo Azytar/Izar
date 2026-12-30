@@ -1771,13 +1771,20 @@ impl Grid {
 
     /// Returns dirty visible row indices in order and consumes their dirty state.
     pub fn take_dirty_rows(&mut self) -> Vec<usize> {
-        let dirty: Vec<_> = (0..self.height)
-            .filter(|&row| self.row(row).is_some_and(Row::is_dirty))
-            .collect();
-        for &row in &dirty {
-            self.row_mut(row).expect("visible row").dirty = false;
-        }
+        let mut dirty = Vec::new();
+        self.take_dirty_rows_into(&mut dirty);
         dirty
+    }
+
+    /// Drain the circular grid in display order, reusing the caller's storage.
+    pub fn take_dirty_rows_into(&mut self, dirty: &mut Vec<usize>) {
+        dirty.clear();
+        let (end, start) = self.rows.split_at_mut(self.base_row);
+        for (index, row) in start.iter_mut().chain(end).enumerate() {
+            if std::mem::take(&mut row.dirty) {
+                dirty.push(index);
+            }
+        }
     }
 }
 
@@ -2731,6 +2738,24 @@ mod tests {
         assert_eq!(row_text(&grid, 0), "f.");
         assert_eq!(grid.cursor(), Cursor { column: 0, row: 0 });
         assert!(!grid.take_dirty_rows().is_empty());
+    }
+
+    #[test]
+    fn dirty_rows_reuse_storage_in_logical_order_after_rotation() {
+        let mut grid = Grid::new(8, 5).unwrap();
+        grid.base_row = 3;
+        let mut dirty = Vec::with_capacity(5);
+        let storage = dirty.as_ptr();
+        grid.take_dirty_rows_into(&mut dirty);
+        assert_eq!(dirty, [0, 1, 2, 3, 4]);
+        grid.mark_row_dirty(4);
+        grid.mark_row_dirty(0);
+        grid.mark_row_dirty(2);
+        grid.take_dirty_rows_into(&mut dirty);
+        assert_eq!(dirty, [0, 2, 4]);
+        assert_eq!(dirty.as_ptr(), storage);
+        grid.take_dirty_rows_into(&mut dirty);
+        assert!(dirty.is_empty());
     }
 
     #[test]

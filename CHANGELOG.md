@@ -5,6 +5,12 @@ may change before 1.0. The 0.1.x line is reserved for compatible bug fixes.
 
 ## [Unreleased]
 
+### Changed
+
+- The window renderer reuses row storage and shares conversion work for
+  repeated ASCII cells with identical styling during each frame.
+- Moving a window at the same size avoids redundant Vulkan surface queries.
+
 ### Fixed
 
 - IZAR no longer spins while a running child has temporarily closed all
