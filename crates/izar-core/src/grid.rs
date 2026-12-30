@@ -288,6 +288,100 @@ impl Row {
         self.graphemes.get(column).map(Grapheme::as_str)
     }
 
+    /// Byte length of the text at `column` as shaping sees it, without
+    /// allocating: the stored grapheme, else the single cell scalar.
+    fn grapheme_text_len(&self, column: usize) -> Option<usize> {
+        if let Some(text) = self.stored_grapheme_at(column) {
+            return Some(text.len());
+        }
+        char::from_u32(self.cells[column].content).map(|ch| ch.len_utf8())
+    }
+
+    /// Appends the text at `column` to `out` without allocating a String.
+    fn push_grapheme_text(&self, column: usize, out: &mut String) {
+        if let Some(text) = self.stored_grapheme_at(column) {
+            out.push_str(text);
+        } else if let Some(ch) = char::from_u32(self.cells[column].content) {
+            let mut buf = [0u8; 4];
+            out.push_str(ch.encode_utf8(&mut buf));
+        }
+    }
+
+    /// Fills the shaping context buffers for the cell at `column`: the
+    /// unbroken text run before it in `pre_context` and after it in
+    /// `post_context`, each capped at 128 bytes. Both buffers are cleared
+    /// first and keep their capacity, so a renderer row pass reuses the
+    /// same allocations for every contextual cell instead of allocating
+    /// per cell (and per neighbour, as a `grapheme_at` scan would).
+    pub fn fill_shaping_context(
+        &self,
+        column: usize,
+        pre_context: &mut String,
+        post_context: &mut String,
+    ) {
+        pre_context.clear();
+        post_context.clear();
+        if column >= self.cells.len() {
+            return;
+        }
+        let center = self.cells[column];
+        if center.content == 0 || center.flags().contains(CellFlags::WIDE_SPACER) {
+            return;
+        }
+        // Backward pass only bounds the run: `limit` becomes the first
+        // included index. Cells at or below the break (empty cell, missing
+        // grapheme, or the 128-byte budget) stay excluded; wide spacers
+        // are skipped without ending the run.
+        let mut limit = 0;
+        let mut before_bytes = 0;
+        let mut index = column;
+        while index > 0 {
+            index -= 1;
+            let cell = self.cells[index];
+            if cell.content == 0 && !cell.flags().contains(CellFlags::WIDE_SPACER) {
+                limit = index + 1;
+                break;
+            }
+            if cell.flags().contains(CellFlags::WIDE_SPACER) {
+                continue;
+            }
+            let Some(len) = self.grapheme_text_len(index) else {
+                limit = index + 1;
+                break;
+            };
+            if before_bytes + len > 128 {
+                limit = index + 1;
+                break;
+            }
+            before_bytes += len;
+            limit = index;
+        }
+        for index in limit..column {
+            if self.cells[index].flags().contains(CellFlags::WIDE_SPACER) {
+                continue;
+            }
+            self.push_grapheme_text(index, pre_context);
+        }
+        let mut post_bytes = 0;
+        for index in column.saturating_add(1)..self.cells.len() {
+            let cell = self.cells[index];
+            if cell.content == 0 && !cell.flags().contains(CellFlags::WIDE_SPACER) {
+                break;
+            }
+            if cell.flags().contains(CellFlags::WIDE_SPACER) {
+                continue;
+            }
+            let Some(len) = self.grapheme_text_len(index) else {
+                break;
+            };
+            if post_bytes + len > 128 {
+                break;
+            }
+            post_bytes += len;
+            self.push_grapheme_text(index, post_context);
+        }
+    }
+
     /// Whether this row continues the logical line from its preceding row.
     pub const fn is_wrapped(&self) -> bool {
         self.wrapped

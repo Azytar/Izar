@@ -903,6 +903,8 @@ impl OffscreenRenderer {
                 if let Some(upload) = font.glyph('\u{fffd}', false, false)?.2 {
                     uploads.push(upload);
                 }
+                let mut pre_context = String::new();
+                let mut post_context = String::new();
                 for row in 0..rows {
                     for column in 0..cols {
                         let cell = terminal.viewport_cell(row, column).unwrap_or(Cell::EMPTY);
@@ -925,11 +927,17 @@ impl OffscreenRenderer {
                             continue;
                         }
                         let ch = char::from_u32(cell.content).unwrap_or('\u{fffd}');
-                        let context = Font::requires_contextual_shaping(ch)
-                            .then(|| terminal.viewport_shaping_context(row, column));
-                        let context = context
-                            .as_ref()
-                            .map(|(pre, post)| (pre.as_str(), post.as_str()));
+                        let context = if Font::requires_contextual_shaping(ch) {
+                            terminal.fill_viewport_shaping_context(
+                                row,
+                                column,
+                                &mut pre_context,
+                                &mut post_context,
+                            );
+                            Some((pre_context.as_str(), post_context.as_str()))
+                        } else {
+                            None
+                        };
                         let bold = cell.flags().contains(CellFlags::BOLD);
                         let italic = cell.flags().contains(CellFlags::ITALIC);
                         let (glyph, info, upload) = rasterize_cell(
@@ -2015,6 +2023,10 @@ impl Renderer {
                 self.pending_damage = dirty
                     .first()
                     .map(|&first| DamageRows::new(first as u32, dirty[dirty.len() - 1] as u32 + 1));
+                // Reused across every contextual cell of this pass: shaping
+                // context fills them without allocating per cell.
+                let mut pre_context = String::new();
+                let mut post_context = String::new();
                 for row in dirty {
                     for frame in &mut self.frames {
                         frame.dirty_rows[row] = true;
@@ -2029,11 +2041,22 @@ impl Renderer {
                         let grapheme =
                             visible.and_then(|visible| visible.stored_grapheme_at(column));
                         let ch = char::from_u32(cell.content).unwrap_or('\u{fffd}');
-                        let context = Font::requires_contextual_shaping(ch)
-                            .then(|| terminal.viewport_shaping_context(row, column));
-                        let context = context
-                            .as_ref()
-                            .map(|(pre, post)| (pre.as_str(), post.as_str()));
+                        let context = if Font::requires_contextual_shaping(ch) {
+                            match visible {
+                                Some(visible) => visible.fill_shaping_context(
+                                    column,
+                                    &mut pre_context,
+                                    &mut post_context,
+                                ),
+                                None => {
+                                    pre_context.clear();
+                                    post_context.clear();
+                                }
+                            }
+                            Some((pre_context.as_str(), post_context.as_str()))
+                        } else {
+                            None
+                        };
                         self.gpu_cells[row * width + column] =
                             self.convert_cell(cell, grapheme, context, font, replacement)?;
                         self.gpu_cells[row * width + column].underline_color = visible
