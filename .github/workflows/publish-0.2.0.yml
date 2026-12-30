@@ -1,0 +1,39 @@
+name: Publish IZAR 0.2.0
+on:
+  push:
+    branches: ['release/v0.2.0']
+permissions: {}
+jobs:
+  publish:
+    if: github.repository == 'Azytar/Izar'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - name: Publish the verified main commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARGET: '08d5dcf4389c29e6f365fc1f829d90f751cf3e0c'
+        run: |
+          set -euo pipefail
+          test "$(gh api repos/Azytar/Izar/commits/main --jq .sha)" = "$TARGET"
+          gh release create v0.2.0 --repo Azytar/Izar --target "$TARGET" --title 'IZAR 0.2.0' --notes-file - <<'NOTES'
+          IZAR 0.2.0 brings a new dark palette, live configuration and desktop integration to the Linux X11 terminal.
+
+          ## Highlights
+
+          - Text defaults to `#eef1f8` on charcoal `#161921`, with a brighter ANSI blue (`#7aa8ff`).
+          - Fontconfig resolves missing glyphs and italic faces on demand. Braille, box drawing and block graphics follow the cell grid.
+          - Edit the TOML configuration while a shell is running. Invalid changes leave the previous configuration in place.
+          - A scalable launcher icon and a built-in X11 window icon identify IZAR on the desktop.
+          - Offscreen readback now prefers cached host memory. On a Radeon Vega 3 with RADV, median time for a 1760 × 1248 Unicode frame fell from 89.0 ms to 9.4 ms with byte-identical output. This measures offscreen rendering and readback only.
+
+          ## Upgrading from Aura
+
+          Use `izar` and `izar.desktop` in launchers. On first run, IZAR tries to copy a valid Aura configuration if the new file is absent. Review relative imports in `~/.config/izar/config.toml`. The license is now GPL-3.0-or-later.
+
+          ## Build and compatibility
+
+          Build from source with Rust 1.88 or later and `cargo build --release --locked`. IZAR requires X11 and Vulkan 1.3. Native Wayland and XIM/IBus input remain unsupported. See the [installation guide](https://github.com/Azytar/Izar/blob/v0.2.0/README.md) and [full changelog](https://github.com/Azytar/Izar/blob/v0.2.0/CHANGELOG.md).
+          NOTES
