@@ -343,3 +343,34 @@ impl Rng {
     }
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn nearest_rank_percentiles_and_mad_match_small_samples() {
+        let samples = [1, 2, 3, 4, 5];
+        assert_eq!(median(&samples), 3.0);
+        assert_eq!(percentile(&samples, 0.0), 1.0);
+        assert_eq!(percentile(&samples, 100.0), 5.0);
+        assert_eq!(mad(&samples), 1.0);
+    }
+
+    #[test]
+    fn bootstrap_is_seeded_and_contains_zero_for_identical_arms() {
+        let samples = [10, 11, 12, 13, 14];
+        let (low, high) = bootstrap_ci(&samples, &samples, 3);
+        assert!(low <= 0.0 && high >= 0.0);
+        assert_eq!((low, high), bootstrap_ci(&samples, &samples, 3));
+    }
+
+    #[test]
+    fn rng_is_deterministic_for_a_seed() {
+        let mut first = Rng(42);
+        let mut second = Rng(42);
+        for _ in 0..8 {
+            assert_eq!(first.next(), second.next());
+        }
+    }
+}
+
