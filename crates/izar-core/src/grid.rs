@@ -230,7 +230,7 @@ impl<T> Sidecar<T> {
 /// One physical row and the metadata that links it to a logical line.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Row {
-    cells: Box<[Cell]>,
+    cells: Vec<Cell>,
     graphemes: Sidecar<Grapheme>,
     hyperlinks: Sidecar<u32>,
     underline_colors: Sidecar<u32>,
@@ -263,12 +263,24 @@ impl Row {
 
     fn new(width: usize) -> Self {
         Self {
-            cells: vec![Cell::EMPTY; width].into_boxed_slice(),
+            cells: vec![Cell::EMPTY; width],
             graphemes: Sidecar::new(),
             hyperlinks: Sidecar::new(),
             underline_colors: Sidecar::new(),
             wrapped: false,
             dirty: true,
+        }
+    }
+
+    /// The caller has checked that all content and metadata fit. Keep
+    /// space for small width reversals, but bound slack across long histories.
+    fn resize_fitting(&mut self, width: usize) {
+        if width > self.cells.len() {
+            self.cells.reserve_exact(width - self.cells.len());
+        }
+        self.cells.resize(width, Cell::EMPTY);
+        if self.cells.capacity() - width > 8 {
+            self.cells.shrink_to_fit();
         }
     }
 
@@ -1445,48 +1457,33 @@ impl Grid {
             retained -= 1;
         }
         let start = retained.saturating_sub(height).min(cursor_index);
-        let resize_row = |row: &mut Row| {
-            if row.cells.len() != width {
-                let mut cells = std::mem::take(&mut row.cells).into_vec();
-                cells.resize(width, Cell::EMPTY);
-                row.cells = cells.into_boxed_slice();
-                row.graphemes.truncate(width);
-                row.hyperlinks.truncate(width);
-                row.underline_colors.truncate(width);
+        // Move only the rows crossing the viewport boundary. Rebuilding
+        // the entire history here copied thousands of unchanged row headers.
+        self.rows.rotate_left(self.base_row);
+        self.rows.truncate(retained - old_history);
+        if start > old_history {
+            self.scrollback
+                .extend(self.rows.drain(..start - old_history));
+        } else if start < old_history {
+            self.rows.splice(..0, self.scrollback.drain(start..));
+        }
+        self.rows.truncate(height);
+        let discarded = start.saturating_sub(self.scrollback_limit);
+        self.first_line += discarded as u64;
+        self.scrollback.drain(..discarded);
+        for row in self.scrollback.iter_mut().chain(&mut self.rows) {
+            if width != self.width {
+                row.resize_fitting(width);
             }
             row.dirty = true;
-        };
-        // Preserve the direct width-only traversal, including the ring origin.
-        if height == self.height && start == old_history && retained == old_history + self.height {
-            for row in self.scrollback.iter_mut().chain(&mut self.rows) {
-                resize_row(row);
-            }
-            self.width = width;
-            return true;
         }
-        self.rows.rotate_left(self.base_row);
-        let mut all: Vec<Row> = self
-            .scrollback
-            .drain(..)
-            .chain(self.rows.drain(..))
-            .take(retained)
-            .collect();
-        for row in &mut all {
-            resize_row(row);
-        }
-        let mut visible = all.split_off(start);
-        visible.truncate(height);
-        visible.resize_with(height, || Row::new(width));
-        let discarded = all.len().saturating_sub(self.scrollback_limit);
-        self.first_line += discarded as u64;
-        self.scrollback = all.into_iter().skip(discarded).collect();
+        self.rows.resize_with(height, || Row::new(width));
         let anchor = old_history.saturating_sub(self.viewport_offset);
         self.viewport_offset = if self.viewport_offset == 0 {
             0
         } else {
             start.saturating_sub(anchor).min(self.scrollback.len())
         };
-        self.rows = visible;
         self.base_row = 0;
         self.width = width;
         self.height = height;
@@ -1606,14 +1603,7 @@ impl Grid {
                     }
                 }
                 let mut row = std::mem::replace(&mut source[group_start], Row::new(0));
-                if row.cells.len() != new_width {
-                    let mut cells = std::mem::take(&mut row.cells).into_vec();
-                    cells.resize(new_width, Cell::EMPTY);
-                    row.cells = cells.into_boxed_slice();
-                }
-                row.graphemes.truncate(new_width);
-                row.hyperlinks.truncate(new_width);
-                row.underline_colors.truncate(new_width);
+                row.resize_fitting(new_width);
                 row.wrapped = false;
                 reflowed.push(row);
                 group_start = group_end;
@@ -2369,6 +2359,19 @@ mod tests {
                 Ok(())
             })
             .unwrap();
+    }
+
+    #[test]
+    fn fitting_width_round_trip_reuses_storage_and_bounds_slack() {
+        let mut grid = grid(80, 3);
+        grid.scroll_up_recording(2);
+        grid.set_cursor(0, 2);
+        let ptr = grid.scrollback[0].cells.as_ptr();
+        grid.resize(73, 3).unwrap();
+        grid.resize(80, 3).unwrap();
+        assert_eq!(grid.scrollback[0].cells.as_ptr(), ptr);
+        grid.resize(20, 3).unwrap();
+        assert!(grid.scrollback[0].cells.capacity() <= 28);
     }
 
     #[test]
