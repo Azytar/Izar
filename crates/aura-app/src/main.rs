@@ -1,5 +1,6 @@
 mod bindings;
 mod config_reload;
+mod cursor_blink;
 mod enhanced_keys;
 mod frame_pacing;
 mod input;
@@ -1161,17 +1162,19 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
         }
         stats.maybe_report();
         // The cursor timer exists only to animate a cursor that can change
-        // pixels: blinking configured, cursor visible, live viewport, focused.
-        let blink_ms = if config.cursor.blink
-            && terminal.modes().cursor_blink
-            && terminal.modes().cursor_visible
-            && terminal.viewport_offset() == 0
-            && focused
-        {
-            config.cursor.blink_interval_ms
-        } else {
-            0
-        };
+        // pixels: blinking configured, cursor visible, live viewport, focused,
+        // and still inside the blink timeout. After the timeout the cursor is
+        // held steady, so the timer is disarmed instead of waking forever.
+        let blink_ms = cursor_blink::interval_ms(&cursor_blink::BlinkInputs {
+            blink_enabled: config.cursor.blink,
+            cursor_blink_mode: terminal.modes().cursor_blink,
+            cursor_visible: terminal.modes().cursor_visible,
+            viewport_at_bottom: terminal.viewport_offset() == 0,
+            focused,
+            blink_timeout_ms: config.cursor.blink_timeout_ms,
+            idle_ms: last_typing.elapsed().as_millis(),
+            interval_ms: config.cursor.blink_interval_ms,
+        });
         if blink_ms != blink_armed_ms {
             set_periodic_timer(timer, blink_ms)?;
             blink_armed_ms = blink_ms;
