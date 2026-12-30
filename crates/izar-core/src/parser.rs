@@ -196,22 +196,10 @@ impl Parser {
                 && bytes[offset].is_ascii_digit()
                 && self.csi_bytes < CSI_MAX_BYTES
             {
-                if self.csi.param_count == 0 {
-                    self.csi.param_count = 1;
+                offset += self.consume_parameters(&bytes[offset..]);
+                if self.state == State::Ground {
+                    emit(Input::Event(Event::Csi(self.csi)));
                 }
-                let index = self.csi.param_count as usize - 1;
-                let mut value = self.csi.params[index];
-                let end = bytes.len().min(offset + CSI_MAX_BYTES - self.csi_bytes);
-                while offset < end && bytes[offset].is_ascii_digit() {
-                    value = value
-                        .saturating_mul(10)
-                        .saturating_add(u16::from(bytes[offset] - b'0'));
-                    self.csi_bytes += 1;
-                    offset += 1;
-                }
-                self.csi.params[index] = value;
-                self.csi.present[index] = true;
-                self.state = State::CsiParam;
                 continue;
             }
             let input = bytes[offset];
@@ -442,6 +430,66 @@ impl Parser {
         self.csi_bytes = 0;
     }
 
+    /// Consume a digit-led CSI parameter list, including its final byte
+    /// when present. Leave controls, intermediates and overflow to advance_csi.
+    #[inline]
+    fn consume_parameters(&mut self, bytes: &[u8]) -> usize {
+        let end = bytes.len().min(CSI_MAX_BYTES - self.csi_bytes);
+        self.csi.param_count = self.csi.param_count.max(1);
+        self.state = State::CsiParam;
+        let mut offset = 0;
+        while offset < end {
+            let index = self.csi.param_count as usize - 1;
+            let mut value = self.csi.params[index];
+            let start = offset;
+            while offset < end && bytes[offset].is_ascii_digit() {
+                value = value
+                    .saturating_mul(10)
+                    .saturating_add(u16::from(bytes[offset] - b'0'));
+                offset += 1;
+            }
+            if offset > start {
+                self.csi.params[index] = value;
+                self.csi.present[index] = true;
+            }
+            if offset == end {
+                break;
+            }
+            match bytes[offset] {
+                separator @ (b';' | b':') => {
+                    self.next_parameter(separator);
+                    offset += 1;
+                    if self.state == State::CsiIgnore {
+                        break;
+                    }
+                }
+                final_byte @ 0x40..=0x7e => {
+                    self.finish_csi(final_byte);
+                    offset += 1;
+                    break;
+                }
+                _ => break,
+            }
+        }
+        self.csi_bytes += offset;
+        offset
+    }
+
+    fn next_parameter(&mut self, separator: u8) {
+        if self.csi.param_count as usize >= CSI_MAX_PARAMS {
+            self.state = State::CsiIgnore;
+        } else {
+            self.csi.subparams[self.csi.param_count as usize] = separator == b':';
+            self.csi.param_count += 1;
+            self.state = State::CsiParam;
+        }
+    }
+
+    fn finish_csi(&mut self, byte: u8) {
+        self.csi.final_byte = byte;
+        self.state = State::Ground;
+    }
+
     fn advance_csi(&mut self, byte: u8) -> Option<Event> {
         if matches!(byte, 0x00..=0x17 | 0x19 | 0x1c..=0x1f | 0x7f) {
             return Some(Event::Control(byte));
@@ -495,13 +543,7 @@ impl Parser {
                 if self.csi.param_count == 0 {
                     self.csi.param_count = 1;
                 }
-                if self.csi.param_count as usize >= CSI_MAX_PARAMS {
-                    self.state = State::CsiIgnore;
-                } else {
-                    self.csi.subparams[self.csi.param_count as usize] = byte == b':';
-                    self.csi.param_count += 1;
-                    self.state = State::CsiParam;
-                }
+                self.next_parameter(byte);
                 None
             }
             0x3c..=0x3f if self.state == State::CsiEntry && self.csi.private.is_none() => {
@@ -509,8 +551,7 @@ impl Parser {
                 None
             }
             0x40..=0x7e => {
-                self.csi.final_byte = byte;
-                self.state = State::Ground;
+                self.finish_csi(byte);
                 Some(Event::Csi(self.csi))
             }
             _ => {
@@ -640,7 +681,16 @@ mod tests {
     #[test]
     fn csi_runs_preserve_saturation_limits_controls_and_partial_state() {
         for digits in [1, 5, 6, 126, 127, 128, 129, 160] {
-            for tail in ["m", ";2:3m", "\x08;4m", "\x18X", "\x1b[0m"] {
+            for tail in [
+                "m",
+                ";2:3m",
+                ";:;:4::;m",
+                ";;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;4m",
+                ";3 q",
+                "\x08;4m",
+                "\x18X",
+                "\x1b[0m",
+            ] {
                 let input = format!("\x1b[?{}{}", "9".repeat(digits), tail);
                 for size in [1, 2, 3, 17, 256] {
                     let mut actual = Parser::new();
