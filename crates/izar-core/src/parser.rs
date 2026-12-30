@@ -45,6 +45,9 @@ enum State {
     Ground,
     Escape,
     EscapeIntermediate,
+    // A third intermediate byte overflows the two-byte event buffer: the
+    // sequence is consumed up to its final byte and dropped, like CsiIgnore.
+    EscapeIgnore,
     CsiEntry,
     CsiParam,
     CsiIntermediate,
@@ -260,6 +263,7 @@ impl Parser {
             State::Ground => self.advance_ground(byte),
             State::Escape => self.advance_escape(byte),
             State::EscapeIntermediate => self.advance_escape_intermediate(byte),
+            State::EscapeIgnore => self.advance_escape_ignore(byte),
             State::CsiEntry | State::CsiParam | State::CsiIntermediate | State::CsiIgnore => {
                 self.advance_csi(byte)
             }
@@ -412,6 +416,10 @@ impl Parser {
                 self.escape_intermediate_len += 1;
                 None
             }
+            0x20..=0x2f => {
+                self.state = State::EscapeIgnore;
+                None
+            }
             0x30..=0x7e => {
                 self.state = State::Ground;
                 Some(Event::Escape {
@@ -419,6 +427,25 @@ impl Parser {
                     intermediate_len: self.escape_intermediate_len,
                     final_byte: byte,
                 })
+            }
+            _ => {
+                self.state = State::Ground;
+                None
+            }
+        }
+    }
+
+    fn advance_escape_ignore(&mut self, byte: u8) -> Option<Event> {
+        match byte {
+            0x00..=0x17 | 0x19 | 0x1c..=0x1f | 0x7f => Some(Event::Control(byte)),
+            0x1b => {
+                self.begin_escape();
+                None
+            }
+            0x20..=0x2f => None,
+            0x30..=0x7e => {
+                self.state = State::Ground;
+                None
             }
             _ => {
                 self.state = State::Ground;
@@ -693,6 +720,22 @@ impl Parser {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn third_escape_intermediate_drops_the_sequence_without_leaking_its_final() {
+        // ESC ( ( ( 8 X: the overlong escape is dropped whole; only X prints.
+        let mut parser = Parser::new();
+        let mut events = Vec::new();
+        parser.feed(b"\x1b(((8X", |event| events.push(event));
+        assert_eq!(events, [crate::parser::Event::Print('X')]);
+        // Split across feeds behaves the same.
+        let mut parser = Parser::new();
+        let mut events = Vec::new();
+        for byte in b"\x1b(((8X" {
+            parser.feed(&[*byte], |event| events.push(event));
+        }
+        assert_eq!(events, [crate::parser::Event::Print('X')]);
+    }
+
     #[test]
     fn csi_runs_preserve_saturation_limits_controls_and_partial_state() {
         for digits in [1, 5, 6, 126, 127, 128, 129, 160] {
