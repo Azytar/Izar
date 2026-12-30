@@ -1,5 +1,12 @@
 # Performance
 
+The `control_events` microbenchmark reports HYPERNOVA throughput in decimal
+MB/s (bytes × 1,000 / elapsed nanoseconds). Older versions printed bytes/ns
+under the MB/s label, understating the rate by a factor of 1,000. The
+nanoseconds per control event and the separate terminal comparison in MiB/s
+are unaffected.
+
+
 For Unicode and style investigations, profile the parser/core independently
 from the native terminal. Keep payload construction and history prefill outside
 the workload timer, use the same retained-history capacity, and preserve exact

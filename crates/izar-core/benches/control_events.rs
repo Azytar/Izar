@@ -146,12 +146,12 @@ fn main() {
     );
     println!(
         "  parser        min {:7.2} MB/s   per control event {:6.1} ns",
-        corpus.len() as f64 / corpus_parse.0,
+        corpus.len() as f64 * 1_000.0 / corpus_parse.0,
         corpus_parse.0 / controls as f64
     );
     println!(
         "  core (full)   min {:7.2} MB/s   per control event {:6.1} ns",
-        corpus.len() as f64 / corpus_core.0,
+        corpus.len() as f64 * 1_000.0 / corpus_core.0,
         corpus_core.0 / controls as f64
     );
 }
