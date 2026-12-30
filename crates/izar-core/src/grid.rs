@@ -97,11 +97,19 @@ pub struct Cursor {
 #[inline]
 pub(crate) fn plain_text_width(ch: char) -> Option<usize> {
     match ch as u32 {
-        0x20..=0x7e => Some(1),
+        // Latin letters, Greek, Cyrillic (skip U+0483..U+0489 combining
+        // marks), extended Latin/Greek and box drawing through block elements.
+        0x20..=0x7e
+        | 0xc0..=0x2af
+        | 0x370..=0x482
+        | 0x48a..=0x52f
+        | 0x1e00..=0x1fff
+        | 0x2500..=0x259f => Some(1),
         // Kana letters (excluding combining voicing marks), Han and
         // precomposed Hangul syllables. Jamo still use cluster segmentation.
-        0x3041..=0x3096
-        | 0x30a1..=0x30fa
+        0x3000..=0x3029
+        | 0x3041..=0x3096
+        | 0x30a1..=0x30ff
         | 0x3400..=0x4dbf
         | 0x4e00..=0x9fff
         | 0xac00..=0xd7a3
@@ -255,16 +263,17 @@ pub struct Row {
 
 impl Row {
     /// Clear only the partners outside an overwritten range. Pairs wholly
-    /// inside it are replaced together by the caller.
+    /// inside it are replaced together by the caller. Inspect the untouched
+    /// neighbours so a streaming write can finish before its end is known.
     fn clear_wide_edges(&mut self, start: usize, end: usize) {
-        if start != 0 && self.cells[start].is_wide_spacer() {
+        if start != 0 && self.cells[start - 1].is_wide_leading() {
             let column = start - 1;
             self.cells[column] = Cell::EMPTY;
             self.graphemes.set(column, None);
             self.hyperlinks.set(column, None);
             self.underline_colors.set(column, None);
         }
-        if end < self.cells.len() && self.cells[end - 1].is_wide_leading() {
+        if end < self.cells.len() && self.cells[end].is_wide_spacer() {
             self.cells[end] = Cell::EMPTY;
             self.graphemes.set(end, None);
             self.hyperlinks.set(end, None);
@@ -948,9 +957,9 @@ impl Grid {
         target.dirty = true;
     }
 
-    /// Writes printable ASCII and double-width CJK text without crossing a row edge.
-    /// Other scalars and a wide character that cannot fit remain unconsumed.
-    pub(crate) fn write_plain_text(
+    /// Decode directly into the row. Only accented bases need a deferred
+    /// sidecar write, once the span of overwritten metadata is known.
+    pub(crate) fn write_text(
         &mut self,
         row: usize,
         start: usize,
@@ -960,50 +969,69 @@ impl Grid {
         underline: Option<u32>,
     ) -> Option<TextWrite> {
         debug_assert!(row < self.height && start < self.width);
-        let mut batch = [char::default(); 64];
+        // A base and its one optional mark occupy at most four UTF-8
+        // bytes per column. Both relative offsets fit in the scratch entry.
+        const COLUMNS: usize = 128;
+        let mut accents = [(0u8, 0u16); COLUMNS];
         let mut count = 0;
+        let target = self.row_mut(row).expect("validated row");
+        let limit = target.cells.len().min(start + COLUMNS);
         let mut end = start;
-        let mut bytes = 0;
         let mut last_column = start;
+        let mut last_char = '\0';
+        let mut bytes = 0;
         for (offset, ch) in text.char_indices() {
             let Some(width) = plain_text_width(ch) else {
+                if ('\u{300}'..='\u{36f}').contains(&ch) && end > start && last_char.is_ascii() {
+                    // This mark always follows a one-byte base in this run.
+                    accents[count] = ((last_column - start) as u8, (offset - 1) as u16);
+                    count += 1;
+                    bytes = offset + ch.len_utf8();
+                    last_char = ch;
+                    continue;
+                }
                 break;
             };
-            if width > self.width - end || count == batch.len() {
+            if width > limit - end {
                 break;
             }
-            last_column = end;
-            end += width;
-            bytes = offset + ch.len_utf8();
-            batch[count] = ch;
-            count += 1;
-        }
-        if count == 0 {
-            return None;
-        }
-        let last_char = batch[count - 1];
-        let target = self.row_mut(row).expect("validated row");
-        target.clear_wide_edges(start, end);
-        target.graphemes.clear_range(start..end);
-        target.hyperlinks.fill_range(start..end, link);
-        target.underline_colors.fill_range(start..end, underline);
-        let mut column = start;
-        for &ch in &batch[..count] {
             let mut leading = Cell {
                 content: ch as u32,
                 ..cell
             };
-            if !ch.is_ascii() {
+            if width == 2 {
                 leading.flags |= CellFlags::WIDE_LEADING.bits();
-                target.cells[column + 1] = Cell {
+                target.cells[end + 1] = Cell {
                     content: 0,
                     flags: cell.flags | CellFlags::WIDE_SPACER.bits(),
                     ..cell
                 };
             }
-            target.cells[column] = leading;
-            column += if ch.is_ascii() { 1 } else { 2 };
+            target.cells[end] = leading;
+            last_column = end;
+            last_char = ch;
+            bytes = offset + ch.len_utf8();
+            end += width;
         }
+        if end == start {
+            return None;
+        }
+        target.clear_wide_edges(start, end);
+        target.graphemes.clear_range(start..end);
+        let accents = &accents[..count];
+        if let Some(&(last, _)) = accents.last() {
+            let needed = start + usize::from(last) + 1;
+            if needed > target.graphemes.0.len() {
+                target.graphemes.0.resize_with(needed, || None);
+            }
+            for &(column, offset) in accents {
+                let offset = usize::from(offset);
+                target.graphemes.0[start + usize::from(column)] =
+                    Some(Grapheme::from_str(&text[offset..offset + 3]));
+            }
+        }
+        target.hyperlinks.fill_range(start..end, link);
+        target.underline_colors.fill_range(start..end, underline);
         target.dirty = true;
         Some(TextWrite {
             bytes,
@@ -1011,86 +1039,6 @@ impl Grid {
             last_column,
             last_char,
         })
-    }
-
-    // Keep cluster byte-offset work out of ordinary ASCII/Han row writes.
-    #[inline(never)]
-    pub(crate) fn write_accented_text(
-        &mut self,
-        row: usize,
-        start: usize,
-        text: &str,
-        cell: Cell,
-        link: Option<u32>,
-        underline: Option<u32>,
-    ) -> Option<TextWrite> {
-        debug_assert!(row < self.height && start < self.width);
-        let mut end = start;
-        let mut written: Option<TextWrite> = None;
-        let mut grapheme_end = 0;
-        for (offset, ch) in text.char_indices() {
-            let Some(width) = plain_text_width(ch) else {
-                if ('\u{300}'..='\u{36f}').contains(&ch)
-                    && let Some(previous) = written.as_mut()
-                    && previous.last_char.is_ascii()
-                {
-                    grapheme_end = end;
-                    previous.bytes = offset + ch.len_utf8();
-                    previous.last_char = ch;
-                    continue;
-                }
-                break;
-            };
-            if width > self.width - end {
-                break;
-            }
-            written = Some(TextWrite {
-                bytes: offset + ch.len_utf8(),
-                end_column: end + width,
-                last_column: end,
-                last_char: ch,
-            });
-            end += width;
-        }
-        let written = written?;
-        let target = self.row_mut(row).expect("validated row");
-        target.clear_wide_edges(start, end);
-        target.graphemes.clear_range(start..end);
-        // The scan already located the last accented base. Allocate the
-        // metadata prefix once instead of growing it for each successive mark.
-        if grapheme_end > target.graphemes.0.len() {
-            target.graphemes.0.resize_with(grapheme_end, || None);
-        }
-        target.hyperlinks.fill_range(start..end, link);
-        target.underline_colors.fill_range(start..end, underline);
-        let mut column = start;
-        let mut chars = text[..written.bytes].chars();
-        while let Some(ch) = chars.next() {
-            let mut leading = Cell {
-                content: ch as u32,
-                ..cell
-            };
-            if !ch.is_ascii() {
-                if ('\u{300}'..='\u{36f}').contains(&ch) {
-                    // The validated prefix only includes a mark directly
-                    // after a one-byte ASCII base written in this batch.
-                    // U+0300..U+036F always occupies two UTF-8 bytes.
-                    let end = written.bytes - chars.as_str().len();
-                    target.graphemes.0[column - 1] = Some(Grapheme::from_str(&text[end - 3..end]));
-                    continue;
-                }
-                leading.flags |= CellFlags::WIDE_LEADING.bits();
-                target.cells[column + 1] = Cell {
-                    content: 0,
-                    flags: cell.flags | CellFlags::WIDE_SPACER.bits(),
-                    ..cell
-                };
-            }
-            target.cells[column] = leading;
-            column += if ch.is_ascii() { 1 } else { 2 };
-        }
-        target.dirty = true;
-        Some(written)
     }
 
     /// Writes as many ordinary cells as fit, returning the number written.

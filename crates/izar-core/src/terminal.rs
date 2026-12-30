@@ -992,8 +992,10 @@ impl Terminal {
                 && !graphics
                 && !self.insert_mode
                 && !self.pending_wrap
-                && !self.last_printed.is_some_and(|(_, row, column)| {
-                    self.active_grid().stored_grapheme(row, column).is_some()
+                && self.last_printed.is_none_or(|(_, row, column)| {
+                    self.active_grid()
+                        .stored_grapheme(row, column)
+                        .is_none_or(is_accented_ascii)
                 })
             {
                 let cursor = self.cursor();
@@ -1006,24 +1008,14 @@ impl Terminal {
                 let link = self.current_hyperlink;
                 let underline = (self.rendition.underline_color != DEFAULT_COLOR)
                     .then_some(self.rendition.underline_color);
-                // A short probe keeps ordinary runs on their existing writer.
-                // CC/CD introduce U+0300..U+037F; the marked writer validates
-                // the cluster. A later mark still takes scalar fallback.
-                let bytes = text.as_bytes();
-                // Eight high bits mean this prefix has no ASCII base; do not
-                // scan every byte of a plain CJK run looking for an accent.
-                let may_have_ascii = bytes.len() < 8
-                    || u64::from_ne_bytes(bytes[..8].try_into().expect("eight-byte prefix"))
-                        & 0x8080_8080_8080_8080
-                        != 0x8080_8080_8080_8080;
-                let accented =
-                    may_have_ascii && bytes.iter().take(8).any(|byte| byte & 0xfe == 0xcc);
-                let grid = self.active_grid_mut();
-                let written = if accented {
-                    grid.write_accented_text(cursor.row, cursor.column, text, cell, link, underline)
-                } else {
-                    grid.write_plain_text(cursor.row, cursor.column, text, cell, link, underline)
-                };
+                let written = self.active_grid_mut().write_text(
+                    cursor.row,
+                    cursor.column,
+                    text,
+                    cell,
+                    link,
+                    underline,
+                );
                 if let Some(written) = written {
                     self.last_printed =
                         Some((self.grid.active_screen(), cursor.row, written.last_column));
@@ -1773,6 +1765,17 @@ fn indexed_color(index: u8) -> u32 {
     INDEXED_COLOR_TAG | index as u32
 }
 
+/// A base with one ASCII byte and a single combining diacritic cannot
+/// extend into the next independent scalar or reach the cluster byte limit.
+fn is_accented_ascii(text: &str) -> bool {
+    text.len() == 3
+        && text.as_bytes()[0].is_ascii()
+        && text
+            .chars()
+            .next_back()
+            .is_some_and(|ch| ('\u{300}'..='\u{36f}').contains(&ch))
+}
+
 fn is_hangul_jamo(ch: char) -> bool {
     matches!(ch as u32, 0x1100..=0x11ff | 0xa960..=0xa97f | 0xd7b0..=0xd7ff)
 }
@@ -1868,19 +1871,11 @@ mod tests {
     }
 
     #[test]
-    fn plain_text_cjk_ranges_have_independent_double_width_scalars() {
-        for range in [
-            0x3041..=0x3096,
-            0x30a1..=0x30fa,
-            0x3400..=0x4dbf,
-            0x4e00..=0x9fff,
-            0xac00..=0xd7a3,
-            0xf900..=0xfaff,
-        ] {
-            for value in range {
-                let ch = char::from_u32(value).unwrap();
-                assert_eq!(crate::grid::plain_text_width(ch), Some(2));
-                assert_eq!(UnicodeWidthChar::width(ch), Some(2), "U+{value:04X}");
+    fn batched_scalars_match_unicode_width_and_segmentation() {
+        for ch in char::MIN..=char::MAX {
+            if let Some(width) = crate::grid::plain_text_width(ch) {
+                let value = ch as u32;
+                assert_eq!(UnicodeWidthChar::width(ch), Some(width), "U+{value:04X}");
                 assert_eq!(
                     format!("a{ch}a").graphemes(true).count(),
                     3,
@@ -1900,7 +1895,15 @@ mod tests {
             replies
         }
         let capped = format!("界e{}abcdefgh漢字", "\u{301}".repeat(127));
+        let long = format!(
+            "界{}{}漢字\x1b[3b\x1b[6n",
+            "a".repeat(125),
+            "e\u{301}".repeat(260)
+        );
         let scenarios = [
+            long.as_str(),
+            "café Αθήνα Киев ├──▀ 漢、字。カーé\u{301}и\u{306}а\u{483}\x1b[3b\x1b[6n",
+            "e\u{301}e\u{301}é\u{301}η\u{301}e\u{301}漢️\x1b[6n",
             "\x1b[38;2;12;34;56;48;5;4;4:3;58:5:2m\x1b]8;;https://example.org\x1b\\界abcdefghijklmnop漢字e\u{301}ab界\r\n漢字abcdefghijklmnopqrstuv\x1b[3b\x1b[6n",
             "界\u{fe0f}ab漢\u{200d}a字🇵🇪👩‍💻क्षمَرْحَبًاabcdefghijklmnop漢字",
             "\u{3400}\u{4dbf}\u{4e00}\u{9fff}\u{f900}\u{faff}abcdefgh漢字",
@@ -1910,7 +1913,7 @@ mod tests {
             "界ab界e\u{301}ab界e\u{301}\u{308}ab界e\u{301}\x1b[3b\x1b[6n\r\nab界e\u{301}ab界e\u{301}",
             "漢字かなカナ한글か\u{3099}ハ\u{309a}ガ\u{1100}\u{1161}한\u{11a8}e\u{301}あいア",
             "가각힣a\u{301}한글abc\u{301}カナ\x1b[3b\x1b[6n",
-            // Marks at and beyond the short probe boundary retain scalar fallback.
+            // Vary the distance between the first wide cell and a marked base.
             "界aaae\u{301}ab界e\u{301}",
             "界aaaae\u{301}ab界e\u{301}",
             "界aaaaaaaaaaae\u{301}ab界e\u{301}",
@@ -1919,7 +1922,7 @@ mod tests {
             "\x1b[38;2;12;34;56;4:3;58:5:2m\x1b]8;;https://example.org\x1b\\界ab界e\u{301}ab界e\u{301}\r\nab界e\u{301}\x1b[3b\x1b[6n",
             capped.as_str(),
         ];
-        for (width, height) in [(1, 1), (2, 2), (7, 3), (17, 4)] {
+        for (width, height) in [(1, 1), (2, 2), (7, 3), (17, 4), (399, 2)] {
             for chunk_size in [1, 2, 3, 7, 64, 4096] {
                 for input in scenarios {
                     let mut actual = terminal(width, height);
