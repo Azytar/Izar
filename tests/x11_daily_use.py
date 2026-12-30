@@ -221,15 +221,35 @@ with open(os.environ["AURA_TEST_KEYS"], "wb", buffering=0) as output:
             run("xdotool", "key", "q")
             assert monitor.wait(timeout=8) == 0
             print("PASS: real htop, setup screen, resize, font zoom and clean exit")
-            helper.write_text("#!/bin/sh\nexec yes\n")
-            environment["SHELL"] = str(helper)
+            # Ctrl+C belongs to the foreground process group: it must stop a
+            # flooding `yes` while the interactive shell survives, prints a new
+            # prompt and runs the next command. Treating the terminal's exit as
+            # the success condition would instead encode the wrong semantics.
+            bash = shutil.which("bash") or "/bin/bash"
+            shell = root / "bash"
+            shell.write_text(f"#!/bin/sh\nexec {bash} --norc --noprofile -i\n")
+            shell.chmod(0o755)
+            environment["SHELL"] = str(shell)
             flood = subprocess.Popen([binary], env=environment, stdout=log, stderr=log)
             processes.append(flood)
             window = window_for(flood)
-            time.sleep(0.2)
+            time.sleep(0.5)
+            run("xdotool", "type", "--delay", "20", "yes")
+            run("xdotool", "key", "Return")
+            time.sleep(0.6)
             run("xdotool", "key", "ctrl+c")
+            time.sleep(0.4)
+            assert flood.poll() is None, "Ctrl+C must not terminate the terminal"
+            shell_pids = subprocess.run(["pgrep", "-P", str(flood.pid)], capture_output=True, text=True).stdout.split()
+            assert shell_pids, "the terminal lost its shell"
+            assert subprocess.run(["pgrep", "-P", shell_pids[0], "-x", "yes"], capture_output=True).returncode != 0, "interrupted yes was not reaped"
+            run("xdotool", "type", "--delay", "20", "printf '\\033]0;%s\\a' AFTER_CTRL_C")
+            run("xdotool", "key", "Return")
+            wait_for(lambda: run("xdotool", "getwindowname", window).strip() == b"AFTER_CTRL_C", "shell did not accept a command after Ctrl+C")
+            run("xdotool", "type", "--delay", "20", "exit")
+            run("xdotool", "key", "Return")
             assert flood.wait(timeout=8) == 0
-            print("PASS: Ctrl+C remains responsive during continuous yes output")
+            print("PASS: Ctrl+C interrupts the foreground job, keeps the shell, and reaps it")
         except Exception:
             log.flush()
             print((root / "aura.log").read_text(errors="replace"), file=sys.stderr)
