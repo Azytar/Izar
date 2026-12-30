@@ -249,11 +249,11 @@ def trial(
         (directory / name).mkdir()
     result = dict(terminal=entry["id"], status="failed", stage='startup', metrics={}, phases={})
     process = None
-    with tempfile.TemporaryDirectory(prefix="aura-bench-control-") as control:
+    with tempfile.TemporaryDirectory(prefix="izar-bench-control-") as control:
         server = socket.socket(socket.AF_UNIX)
         server.bind(str(Path(control) / "peer"))
         server.listen(1)
-        title = "AURA_BENCH_" + uuid.uuid4().hex
+        title = "IZAR_BENCH_" + uuid.uuid4().hex
         child = [
             sys.executable,
             str(directory.parent / "harness-source" / "child.py"),
@@ -286,8 +286,8 @@ def trial(
         )
         for name in [
             "WAYLAND_DISPLAY",
-            "AURA_PERF",
-            "AURA_DEBUG_KEYBOARD",
+            "IZAR_PERF",
+            "IZAR_DEBUG_KEYBOARD",
             "WEZTERM_UNIX_SOCKET",
             "KITTY_LISTEN_ON",
             "TERM_PROGRAM",

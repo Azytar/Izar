@@ -79,16 +79,16 @@ def write_cursor(path, color):
 
 def themed_pointer(root, binary):
     themes = root / "themes"
-    cursors = themes / "aura-test" / "cursors"
+    cursors = themes / "izar-test" / "cursors"
     cursors.mkdir(parents=True)
     write_cursor(cursors / "xterm", 0xFF123456)
     write_cursor(cursors / "left_ptr", 0xFF654321)
     saved = run("xrdb", "-query")
     try:
-        run("xrdb", "-merge", input=b"Xcursor.theme: aura-test\nXcursor.size: 24\n")
+        run("xrdb", "-merge", input=b"Xcursor.theme: izar-test\nXcursor.size: 24\n")
         for label, variables, size in [
             ("resources", {}, 24),
-            ("environment", {"XCURSOR_THEME": "aura-test", "XCURSOR_SIZE": "48"}, 48),
+            ("environment", {"XCURSOR_THEME": "izar-test", "XCURSOR_SIZE": "48"}, 48),
         ]:
             environment = {
                 key: value
@@ -358,7 +358,7 @@ def main():
     binary = str(
         Path(sys.argv[1] if len(sys.argv) > 1 else "target/release/izar").resolve()
     )
-    with tempfile.TemporaryDirectory(prefix="aura-pointer-selection-") as directory:
+    with tempfile.TemporaryDirectory(prefix="izar-pointer-selection-") as directory:
         root = Path(directory)
         themed_pointer(root, binary)
         history_selection(root, binary)

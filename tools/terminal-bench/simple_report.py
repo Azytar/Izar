@@ -35,7 +35,7 @@ def svg(rows, title, unit, higher):
         elements.append(f'<g data-terminal="{name}">')
         if row['p50'] is not None:
             height = row['p50'] / maximum * 150
-            color = '#4169ff' if row['kind'] == 'aura' else '#e7e7e7'
+            color = '#4169ff' if row['kind'] == 'izar' else '#e7e7e7'
             status = '' if row['status'] == 'complete' else ' *'
             elements += [f'<rect x="{center-30}" y="{220-height:.3f}" width="60" height="{height:.3f}" fill="{color}"/>',
                          f'<text x="{center}" y="{210-height:.3f}" text-anchor="middle" fill="#262626" font-family="sans-serif" font-size="17">{report.number(row["p50"])}{status}</text>']
@@ -109,7 +109,7 @@ def render(native_path, output, daily_path=None, baseline=None):
     geometry = ('Se comparan celdas iguales.' if native['geometry_policy'] == 'cell' else
                 'Misma rejilla; los tamaños de celda pueden diferir entre emuladores.')
     document = '''<!doctype html><html lang="es"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Comparación de terminales</title><style>
-body{font:15px system-ui,sans-serif;background:#fff;color:#262626;max-width:1440px;margin:30px auto;padding:0 20px;line-height:1.6}a,summary{color:#2854c5}summary{cursor:pointer}.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,420px),1fr));gap:24px}section{padding:12px 0;border-bottom:1px solid #ddd}img{width:100%;display:block}small{color:#666}pre{white-space:pre-wrap;overflow-wrap:anywhere}table{border-collapse:collapse;font-size:12px}td,th{padding:7px;text-align:right;border-bottom:1px solid #ddd}.table{overflow:auto}footer{margin:25px 0}</style><h1>Aura frente a otros terminales</h1><p>Una barra por emulador y un valor: la mediana. Escalas lineales desde cero. Aura en azul; referencias en gris. * indica datos parciales; detalles debajo de cada gráfica.</p><p><a href="overview.svg">Todas las barras en una imagen SVG</a></p>'''
+body{font:15px system-ui,sans-serif;background:#fff;color:#262626;max-width:1440px;margin:30px auto;padding:0 20px;line-height:1.6}a,summary{color:#2854c5}summary{cursor:pointer}.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,420px),1fr));gap:24px}section{padding:12px 0;border-bottom:1px solid #ddd}img{width:100%;display:block}small{color:#666}pre{white-space:pre-wrap;overflow-wrap:anywhere}table{border-collapse:collapse;font-size:12px}td,th{padding:7px;text-align:right;border-bottom:1px solid #ddd}.table{overflow:auto}footer{margin:25px 0}</style><h1>Izar frente a otros terminales</h1><p>Una barra por emulador y un valor: la mediana. Escalas lineales desde cero. Izar en azul; referencias en gris. * indica datos parciales; detalles debajo de cada gráfica.</p><p><a href="overview.svg">Todas las barras en una imagen SVG</a></p>'''
     environment = native.get('environment', {})
     document += '<p>' + html.escape(environment_label(environment)) + '</p>'
     profile = native['settings'].get('profile', 'unspecified')
@@ -126,7 +126,7 @@ body{font:15px system-ui,sans-serif;background:#fff;color:#262626;max-width:1440
         document += ' · <a href="../neovim/run.json">Repeticiones Neovim</a>'
     document += '<details><summary>Versiones</summary><pre>' + html.escape(versions) + '</pre></details></footer></html>'
     (output / 'index.html').write_text(document)
-    heading = f'<rect width="100%" height="100%" fill="white"/><text x="16" y="26" font-family="sans-serif" font-size="20">Comparación de terminales · {html.escape(profile)} · medianas · Aura azul / referencias gris</text>'
+    heading = f'<rect width="100%" height="100%" fill="white"/><text x="16" y="26" font-family="sans-serif" font-size="20">Comparación de terminales · {html.escape(profile)} · medianas · Izar azul / referencias gris</text>'
     caption = environment_label(environment) + ' quick: prueba funcional, no ranking. *: parcial.'
     if native.get('window_policy'):
         caption += ' Ventanas controladas fuera del mosaico; inicio hasta testigo incluye preparación.'

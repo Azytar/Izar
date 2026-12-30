@@ -24,7 +24,7 @@ def main():
         print("SKIP: no X11 display")
         return 77
     binary = str(Path(sys.argv[1] if len(sys.argv) > 1 else "target/release/izar").resolve())
-    with tempfile.TemporaryDirectory(prefix="aura-resize-") as directory:
+    with tempfile.TemporaryDirectory(prefix="izar-resize-") as directory:
         root = Path(directory)
         (root / "izar").mkdir()
         config = root / "izar/config.toml"
@@ -59,7 +59,7 @@ def size(*args):
         output.write(json.dumps(values) + "\\n")
 signal.signal(signal.SIGWINCH, size)
 size()
-os.write(1, b"\\x1b[?25lResize and zoom: ABCDEFGHIJKLMNOPQRSTUVWXYZ 0123456789\\r\\nsecond line\\x1b]0;AURA_RESIZE_READY\\a")
+os.write(1, b"\\x1b[?25lResize and zoom: ABCDEFGHIJKLMNOPQRSTUVWXYZ 0123456789\\r\\nsecond line\\x1b]0;IZAR_RESIZE_READY\\a")
 while os.read(0, 4096): pass
 ''')
         helper.chmod(0o755)
@@ -67,7 +67,7 @@ while os.read(0, 4096): pass
             app = subprocess.Popen([binary], env=dict(os.environ, SHELL=str(helper), XDG_CONFIG_HOME=str(root)), stdout=log, stderr=log)
             try:
                 window = window_for(app)
-                wait_for(lambda: sizes.exists() and run("xdotool", "getwindowname", window).strip() == b"AURA_RESIZE_READY", "PTY not ready")
+                wait_for(lambda: sizes.exists() and run("xdotool", "getwindowname", window).strip() == b"IZAR_RESIZE_READY", "PTY not ready")
 
                 def geometry():
                     text = run("xdotool", "getwindowgeometry", "--shell", window)
@@ -91,7 +91,7 @@ while os.read(0, 4096): pass
                 time.sleep(0.15)
                 before = capture(window, root / "before.xwd")
                 assert before[2][:3] == bytes.fromhex("123456")
-                # Pause only Aura: X11 still resizes the drawable. This makes
+                # Pause only Izar: X11 still resizes the drawable. This makes
                 # the otherwise brief server-side erase visible deterministically.
                 app.send_signal(signal.SIGSTOP)
                 try:
@@ -128,7 +128,7 @@ while os.read(0, 4096): pass
                 assert capture(window, root / "restored.xwd") == before, "resize round trip changed the logical text or left residue"
                 print("PASS: resize bursts settle on matching window/grid/PTY dimensions without text or pixel residue")
             except Exception:
-                artifacts = Path(os.environ.get("AURA_ARTIFACTS", "target/resize-evidence"))
+                artifacts = Path(os.environ.get("IZAR_ARTIFACTS", "target/resize-evidence"))
                 artifacts.mkdir(parents=True, exist_ok=True)
                 for image in root.glob("*.xwd"):
                     shutil.copy2(image, artifacts / image.name)

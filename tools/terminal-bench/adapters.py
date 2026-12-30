@@ -57,7 +57,7 @@ def launch(kind, binary, directory, config, child, title, spacing=(0, 0)):
     cols, rows, history = config["columns"], config["rows"], config["history"]
     # HOME and XDG paths are supplied by the runner; absolute command arguments
     # keep the helper independent of login-shell syntax and inherited dotfiles.
-    if kind == "aura":
+    if kind == "izar":
         path = directory / "config.toml"
         path.write_text(f"""[general]
 live_config_reload=false

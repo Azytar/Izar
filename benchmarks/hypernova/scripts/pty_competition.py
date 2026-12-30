@@ -7,7 +7,7 @@ master. Usage: pty_competition.py <izar-binary> [seconds] [display]
 import os, subprocess, sys, time, tempfile, threading
 from pathlib import Path
 
-CORPUS = Path('/home/axiom/Proyectos/Aura/benchmarks/hypernova/corpus/ascii-mix.txt')
+CORPUS = Path('/home/axiom/Proyectos/Izar/benchmarks/hypernova/corpus/ascii-mix.txt')
 SECS = float(sys.argv[2]) if len(sys.argv) > 2 else 8
 DISPLAY = sys.argv[3] if len(sys.argv) > 3 else os.environ.get("DISPLAY", ":58")
 

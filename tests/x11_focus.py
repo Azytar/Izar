@@ -116,12 +116,12 @@ cursor="#ffffff"
 def main():
     missing=[name for name in ['xdotool','xdpyinfo','xwd','magick'] if not shutil.which(name)]
     if missing or subprocess.run(['xdpyinfo'],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL).returncode:
-        if os.environ.get('AURA_REQUIRE_GPU')=='1':
+        if os.environ.get('IZAR_REQUIRE_GPU')=='1':
             raise RuntimeError(f'required dedicated X11 prerequisites unavailable: {missing}')
         print(f'SKIP: dedicated X11 prerequisites unavailable: {missing}')
         return 77
     binary=str(Path(sys.argv[1] if len(sys.argv)>1 else 'target/release/izar').resolve())
-    with tempfile.TemporaryDirectory(prefix='aura-focus-') as folder:
+    with tempfile.TemporaryDirectory(prefix='izar-focus-') as folder:
         focus_recovery(Path(folder),binary)
     return 0
 

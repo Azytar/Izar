@@ -21,7 +21,7 @@ import runner
 
 class Temporary(unittest.TestCase):
     def setUp(self):
-        self.temporary = tempfile.TemporaryDirectory(prefix="aura-bench-unit-")
+        self.temporary = tempfile.TemporaryDirectory(prefix="izar-bench-unit-")
         self.root = Path(self.temporary.name)
         self.addCleanup(self.temporary.cleanup)
 
@@ -29,7 +29,7 @@ class Temporary(unittest.TestCase):
         (self.root / "font.ttf").write_bytes(b"synthetic font fixture")
         path = self.root / "benchmark.toml"
         path.write_text(
-            'font_file="font.ttf"\n[[terminal]]\nid="aura"\nkind="aura"\nbinary="./build/aura"\n'
+            'font_file="font.ttf"\n[[terminal]]\nid="izar"\nkind="izar"\nbinary="./build/izar"\n'
             + suffix
         )
         return path
@@ -57,7 +57,7 @@ class Configuration(Temporary):
     def test_paths_are_relative_to_config_and_strict(self):
         config = common.load_config(self.config())
         self.assertEqual(config["font_file"], str(self.root / "font.ttf"))
-        self.assertEqual(config["terminal"][0]["binary"], str(self.root / "build/aura"))
+        self.assertEqual(config["terminal"][0]["binary"], str(self.root / "build/izar"))
         self.assertEqual(config["history"], 10000)
         path = self.config("misspelled=true\n")
         with self.assertRaises(ValueError):
@@ -65,7 +65,7 @@ class Configuration(Temporary):
 
     def test_duplicate_ids_invalid_bounds_and_unsupported_spacing(self):
         for suffix in [
-            '[[terminal]]\nid="aura"\nkind="xterm"\n',
+            '[[terminal]]\nid="izar"\nkind="xterm"\n',
             "cell_spacing=[-1,0]\n",
             "cell_spacing=[true,0]\n",
         ]:
@@ -73,7 +73,7 @@ class Configuration(Temporary):
                 common.load_config(self.config(suffix))
         path = self.config()
         path.write_text(
-            path.read_text().replace('kind="aura"', 'kind="xterm"')
+            path.read_text().replace('kind="izar"', 'kind="xterm"')
             + "cell_spacing=[1,0]\n"
         )
         with self.assertRaises(ValueError):
@@ -263,7 +263,7 @@ class Protocol(Temporary):
                 child.query_position(1, 6)
 
     def test_duplicate_baseline_hashes_are_rejected(self):
-        entries = [dict(id="before", kind="aura"), dict(id="after", kind="aura")]
+        entries = [dict(id="before", kind="izar"), dict(id="after", kind="izar")]
         with patch.object(
             adapters, "identify", return_value=dict(status="available", sha256="same")
         ):
@@ -339,13 +339,13 @@ class Reports(Temporary):
             row
             for row in rows
             if row["metric"] == "startup_observed_pixel_ms"
-            and row["terminal"] == "aura"
+            and row["terminal"] == "izar"
         )
         self.assertEqual(witness["p50"], 17)
         ready = next(
             row
             for row in rows
-            if row["metric"] == "startup_ready_ms" and row["terminal"] == "aura"
+            if row["metric"] == "startup_ready_ms" and row["terminal"] == "izar"
         )
         self.assertEqual(ready["p50"], 2)
 
@@ -360,18 +360,18 @@ class Reports(Temporary):
         rows = report.aggregate(manifest)
         paused = next(
             row for row in rows
-            if row["terminal"] == "aura" and row["metric"] == metric
+            if row["terminal"] == "izar" and row["metric"] == metric
         )
         burst = next(
             row for row in rows
-            if row["terminal"] == "aura" and row["metric"] == "key_to_observed_pixel_ms"
+            if row["terminal"] == "izar" and row["metric"] == "key_to_observed_pixel_ms"
         )
         self.assertEqual((paused["n"], paused["p50"]), (3, 3))
         self.assertEqual((burst["n"], burst["p50"]), (2, 8))
 
     def manifest(self):
         measured = dict(
-            terminal="aura",
+            terminal="izar",
             status="ok",
             round=1,
             warmup=False,
@@ -394,13 +394,13 @@ class Reports(Temporary):
             settings=dict(repetitions=1),
             config=dict(
                 terminal=[
-                    dict(id="aura", kind="aura"),
+                    dict(id="izar", kind="izar"),
                     dict(id="reference", kind="alacritty"),
                     dict(id="missing", kind="kitty"),
                 ]
             ),
             terminal_identities={
-                "aura": dict(status="available", version="<script>alert(1)</script>"),
+                "izar": dict(status="available", version="<script>alert(1)</script>"),
                 "reference": dict(status="available"),
                 "missing": dict(status="unavailable", error="not installed"),
             },
@@ -414,7 +414,7 @@ class Reports(Temporary):
         row = next(
             row
             for row in rows
-            if row["terminal"] == "aura" and row["metric"] == "startup_ready_ms"
+            if row["terminal"] == "izar" and row["metric"] == "startup_ready_ms"
         )
         self.assertEqual(row["n"], 1)
         self.assertEqual(row["p50"], 2)
@@ -432,7 +432,7 @@ class Reports(Temporary):
         row = next(
             row
             for row in report.aggregate(manifest, "reference")
-            if row["terminal"] == "aura" and row["metric"] == "startup_ready_ms"
+            if row["terminal"] == "izar" and row["metric"] == "startup_ready_ms"
         )
         self.assertEqual(row["p50"], 2)
         self.assertEqual(row["status"], "partial")
@@ -445,7 +445,7 @@ class Reports(Temporary):
         row = next(
             row
             for row in rows
-            if row["terminal"] == "aura"
+            if row["terminal"] == "izar"
             and row["metric"] == "startup_ready_ms"
             and row["n"]
         )
@@ -454,7 +454,7 @@ class Reports(Temporary):
         row = next(
             row
             for row in report.aggregate(manifest, "reference")
-            if row["terminal"] == "aura" and row["metric"] == "startup_ready_ms"
+            if row["terminal"] == "izar" and row["metric"] == "startup_ready_ms"
         )
         self.assertEqual(row["delta_percent"], -50)
 
@@ -489,14 +489,14 @@ class Reports(Temporary):
                 kind, "/fake/terminal", directory, config, command, "synthetic-title"
             )
             self.assertEqual(args[0], "/fake/terminal")
-            if kind in ("aura", "alacritty"):
+            if kind in ("izar", "alacritty"):
                 path = directory / (
-                    "config.toml" if kind == "aura" else "alacritty.toml"
+                    "config.toml" if kind == "izar" else "alacritty.toml"
                 )
                 import tomllib
 
                 value = tomllib.loads(path.read_text())
-                shell = value["shell"] if kind == "aura" else value["terminal"]["shell"]
+                shell = value["shell"] if kind == "izar" else value["terminal"]["shell"]
                 self.assertEqual(shell["args"], command[1:])
             else:
                 self.assertEqual(args[-len(command) :], command)

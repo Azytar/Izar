@@ -117,7 +117,7 @@ def pointer_settings(root,binary):
             run('xdotool','mousemove','--window',fixture.window,'40','40')
             expected=(size,size,1,2,(color,)*(size*size))
             wait_for(lambda: cursor_image()==expected,description)
-            assert fixture.process.poll() is None,'settings update closed Aura'
+            assert fixture.process.poll() is None,'settings update closed Izar'
         fixture=launch('gtk3')
         expect(48,0xff123456,'GTK3 theme/size ignored with no Xcursor overrides')
         gtk(root/'gtk3',24)
@@ -133,7 +133,7 @@ def pointer_settings(root,binary):
         replacement=manager.create('desktop',48)
         expect(48,0xffabcdef,'replacement settings manager ignored')
         manager.destroy(owner)
-        expect(48,0xffabcdef,'old settings manager destruction closed Aura')
+        expect(48,0xffabcdef,'old settings manager destruction closed Izar')
         manager.raw(replacement,b'\0')
         expect(24,0xff123456,'malformed XSettings did not retain GTK fallback')
         manager.update(replacement,'desktop',48)
@@ -143,7 +143,7 @@ def pointer_settings(root,binary):
         run('xrdb','-load',input=b'')
         expect(48,0xffabcdef,'removed Xresources did not restore desktop defaults')
         manager.destroy(replacement)
-        expect(24,0xff123456,'settings manager exit closed Aura or lost fallback')
+        expect(24,0xff123456,'settings manager exit closed Izar or lost fallback')
         fixture.close();fixture=None
         fixture=launch('gtk4',version='4.0')
         expect(48,0xff123456,'GTK4-only theme/size ignored')
@@ -161,10 +161,10 @@ def pointer_settings(root,binary):
 def main():
     missing=[name for name in ['xdotool','xdpyinfo','xrdb'] if not shutil.which(name)]
     if missing or subprocess.run(['xdpyinfo'],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL).returncode:
-        if os.environ.get('AURA_REQUIRE_GPU')=='1':raise RuntimeError(f'required X11 prerequisites unavailable: {missing}')
+        if os.environ.get('IZAR_REQUIRE_GPU')=='1':raise RuntimeError(f'required X11 prerequisites unavailable: {missing}')
         print(f'SKIP: dedicated X11 prerequisites unavailable: {missing}');return 77
     binary=str(Path(sys.argv[1] if len(sys.argv)>1 else 'target/release/izar').resolve())
-    with tempfile.TemporaryDirectory(prefix='aura-pointer-settings-') as folder:
+    with tempfile.TemporaryDirectory(prefix='izar-pointer-settings-') as folder:
         pointer_settings(Path(folder),binary)
     return 0
 

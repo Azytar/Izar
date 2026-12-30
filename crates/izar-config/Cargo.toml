@@ -1,0 +1,22 @@
+[package]
+name = "izar-config"
+version = "0.1.0"
+description = "TOML configuration discovery, validation, and terminal geometry for IZAR Terminal"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+izar-text = { path = "../izar-text" }
+dirs = "6.0"
+toml = "0.9"
+
+[dev-dependencies]
+izar-core = { path = "../izar-core" }
+izar-pty = { path = "../izar-pty" }
+
+[lints]
+workspace = true

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# End-to-end milestone check for AURA Terminal.
+# End-to-end milestone check for IZAR Terminal.
 #
-# Drives the real `aura` binary on a live X11 display and asserts that all of
+# Drives the real `izar` binary on a live X11 display and asserts that all of
 # the following work together:
 #
 #   keyboard event -> X11 -> window -> PTY write -> real shell -> PTY read
@@ -27,8 +27,8 @@ fail() {
     printf 'FAIL: %s\n' "$1"
     # Leave the evidence behind so a failure can be diagnosed without a rerun.
     [ -n "${WID:-}" ] && {
-        xwd -id "$WID" -silent >/tmp/aura-e2e-fail.xwd 2>/dev/null
-        cp /tmp/aura-e2e.log /tmp/aura-e2e-fail.log 2>/dev/null
+        xwd -id "$WID" -silent >/tmp/izar-e2e-fail.xwd 2>/dev/null
+        cp /tmp/izar-e2e.log /tmp/izar-e2e-fail.log 2>/dev/null
     }
     exit 1
 }
@@ -38,13 +38,13 @@ command -v xwd >/dev/null || skip "xwd is not installed"
 [ -x "$BIN" ] || skip "binary $BIN is not built (cargo build --release)"
 timeout 5 xdpyinfo >/dev/null 2>&1 || skip "no X11 display on $DISPLAY"
 
-printf '== launching aura on %s\n' "$DISPLAY"
-"$BIN" >/tmp/aura-e2e.log 2>&1 &
-AURA_PID=$!
+printf '== launching izar on %s\n' "$DISPLAY"
+"$BIN" >/tmp/izar-e2e.log 2>&1 &
+IZAR_PID=$!
 cleanup() {
-    if [ -n "${AURA_PID:-}" ] && kill -0 "$AURA_PID" 2>/dev/null; then
-        kill "$AURA_PID" 2>/dev/null
-        wait "$AURA_PID" 2>/dev/null
+    if [ -n "${IZAR_PID:-}" ] && kill -0 "$IZAR_PID" 2>/dev/null; then
+        kill "$IZAR_PID" 2>/dev/null
+        wait "$IZAR_PID" 2>/dev/null
     fi
 }
 trap cleanup EXIT
@@ -52,18 +52,18 @@ trap cleanup EXIT
 # --- wait for the window, identified via _NET_WM_PID -------------------
 WID=""
 for _ in $(seq 1 60); do
-    WID="$(xdotool search --onlyvisible --pid "$AURA_PID" 2>/dev/null | head -1)"
+    WID="$(xdotool search --onlyvisible --pid "$IZAR_PID" 2>/dev/null | head -1)"
     [ -n "$WID" ] && break
     sleep 0.1
 done
-[ -n "$WID" ] || fail "aura did not map a window (log: /tmp/aura-e2e.log)"
+[ -n "$WID" ] || fail "izar did not map a window (log: /tmp/izar-e2e.log)"
 printf '   window 0x%x (found through _NET_WM_PID)\n' "$WID"
 
 xdotool windowfocus --sync "$WID" >/dev/null 2>&1
 xdotool windowactivate --sync "$WID" >/dev/null 2>&1
 
-CHILD_PID="$(pgrep -P "$AURA_PID" | head -1)"
-[ -n "$CHILD_PID" ] || fail "aura did not spawn a child shell process"
+CHILD_PID="$(pgrep -P "$IZAR_PID" | head -1)"
+[ -n "$CHILD_PID" ] || fail "izar did not spawn a child shell process"
 printf '   child shell pid %s\n' "$CHILD_PID"
 
 # A live window manager can hand focus elsewhere between steps (another
@@ -75,7 +75,7 @@ focus_window() {
     [ "$(xdotool getwindowfocus 2>/dev/null)" = "$WID" ] || return 1
 }
 
-focus_window || fail "could not focus the aura window"
+focus_window || fail "could not focus the izar window"
 
 send_line() {
     focus_window || fail "lost focus before typing"
@@ -86,7 +86,7 @@ send_line() {
 # --- 1. keyboard -> PTY -> real bash -> parser -> window title ----------
 # NOTE on `xdotool type`: it synthesizes characters by rebinding scratch
 # keycodes and restoring them afterwards. When it restores, the server can emit
-# MappingNotify *before* some of the synthetic KeyPress events, and AURA then
+# MappingNotify *before* some of the synthetic KeyPress events, and IZAR then
 # translates that keycode against the restored map - so the character bash sees
 # differs from the one intended. A physical keyboard cannot do this.
 #
@@ -118,8 +118,8 @@ round_trip_title() {
     return 1
 }
 
-round_trip_title 'printf "\033]0;%s\a" "AURA_E2E_TITLE"; sleep 3' "AURA_E2E_TITLE" \
-    || fail "window title never became AURA_E2E_TITLE (got '$(xdotool getwindowname "$WID")')"
+round_trip_title 'printf "\033]0;%s\a" "IZAR_E2E_TITLE"; sleep 3' "IZAR_E2E_TITLE" \
+    || fail "window title never became IZAR_E2E_TITLE (got '$(xdotool getwindowname "$WID")')"
 printf '   keyboard -> pty -> bash -> parser -> title: OK\n'
 
 # --- 2. shell arithmetic proves a real interactive bash ----------------
@@ -133,14 +133,14 @@ printf '   interactive bash session: OK\n'
 # the next Expose. Retry the capture instead of reading a single instant.
 send_line 'clear'
 sleep 0.5
-send_line 'printf "AURA_RENDERED_OUTPUT_%s\n" "$(id -un)"'
+send_line 'printf "IZAR_RENDERED_OUTPUT_%s\n" "$(id -un)"'
 sleep 1.5
 
-SHOT_XWD="/tmp/aura-e2e.xwd"
+SHOT_XWD="/tmp/izar-e2e.xwd"
 COLOURS=""
 PIXELS=""
 for _ in $(seq 1 6); do
-    xwd -id "$WID" -silent >"$SHOT_XWD" 2>/dev/null || fail "could not capture the aura window"
+    xwd -id "$WID" -silent >"$SHOT_XWD" 2>/dev/null || fail "could not capture the izar window"
     PIXELS="$(magick identify -format '%wx%h' "$SHOT_XWD" 2>/dev/null)"
     COLOURS="$(magick identify -format '%k' "$SHOT_XWD" 2>/dev/null)"
     [ -n "$PIXELS" ] || fail "capture has no geometry"
@@ -155,15 +155,15 @@ done
 printf '   framebuffer %s with %s distinct colours: OK\n' "$PIXELS" "$COLOURS"
 
 # --- 4. clean shutdown leaves no orphan -------------------------------
-kill -TERM "$AURA_PID" 2>/dev/null
+kill -TERM "$IZAR_PID" 2>/dev/null
 for _ in $(seq 1 60); do
-    kill -0 "$AURA_PID" 2>/dev/null || break
+    kill -0 "$IZAR_PID" 2>/dev/null || break
     sleep 0.1
 done
-kill -0 "$AURA_PID" 2>/dev/null && fail "aura did not exit after SIGTERM"
+kill -0 "$IZAR_PID" 2>/dev/null && fail "izar did not exit after SIGTERM"
 sleep 0.5
-kill -0 "$CHILD_PID" 2>/dev/null && fail "child shell $CHILD_PID survived aura"
-AURA_PID=""
+kill -0 "$CHILD_PID" 2>/dev/null && fail "child shell $CHILD_PID survived izar"
+IZAR_PID=""
 printf '   no orphaned child process: OK\n'
 
 printf '== PASS: keyboard, real shell, parser round trip, rendering, clean exit\n'

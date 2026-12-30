@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run Aura's bounded campaign profiles and retain commands, logs and outcomes."""
+"""Run Izar's bounded campaign profiles and retain commands, logs and outcomes."""
 import argparse
 import hashlib
 import json
@@ -36,10 +36,10 @@ def main():
         parser.error(f"resource bounds: {limits}")
     output = (args.output or ROOT / "target/campaign" / args.profile).resolve()
     output.mkdir(parents=True, exist_ok=True)
-    child = dict(os.environ, AURA_PROFILE=args.profile, AURA_SEED=str(args.seed), AURA_RNG=args.rng, AURA_ARTIFACTS=str(output), AURA_REQUIRE_GPU="1" if args.gpu == "required" else "0", AURA_BRAILLE_TRIPLES="1" if args.triples else "0", PYTHONDONTWRITEBYTECODE="1")
-    child.update({"AURA_" + key.upper(): str(value) for key, value in effective.items()})
-    child.pop("AURA_REPLAY", None)
-    child.pop("AURA_TEXT_REPLAY", None)
+    child = dict(os.environ, IZAR_PROFILE=args.profile, IZAR_SEED=str(args.seed), IZAR_RNG=args.rng, IZAR_ARTIFACTS=str(output), IZAR_REQUIRE_GPU="1" if args.gpu == "required" else "0", IZAR_BRAILLE_TRIPLES="1" if args.triples else "0", PYTHONDONTWRITEBYTECODE="1")
+    child.update({"IZAR_" + key.upper(): str(value) for key, value in effective.items()})
+    child.pop("IZAR_REPLAY", None)
+    child.pop("IZAR_TEXT_REPLAY", None)
     report = dict(profile=args.profile, effective=effective, seed=args.seed, rng=args.rng, seed_encoding="4 little-endian u64 words: seed+i, wrapping; ChaCha32 bytes/XorShift16 bytes", gpu=args.gpu, triples=args.triples, stages=[])
     report["base_commit"] = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
     report["rustc"] = subprocess.check_output(["rustc", "-Vv"], text=True)
@@ -83,9 +83,9 @@ def main():
         return status in ["COMPLETE", "SKIPPED"]
 
     save()
-    stages = [("core", ["cargo", "test", "-p", "aura-core", "terminal::campaign", "--locked", "--", "--nocapture", "--test-threads=1"], False), ("text", ["cargo", "test", "-p", "aura-text", "campaign::", "--locked", "--", "--nocapture", "--test-threads=1"], False)]
+    stages = [("core", ["cargo", "test", "-p", "izar-core", "terminal::campaign", "--locked", "--", "--nocapture", "--test-threads=1"], False), ("text", ["cargo", "test", "-p", "izar-text", "campaign::", "--locked", "--", "--nocapture", "--test-threads=1"], False)]
     if args.gpu != "off":
-        stages += [("vulkan", ["vulkaninfo", "--summary"], True), ("gpu", ["cargo", "test", "-p", "aura-render", "--test", "campaign_gpu", "--test", "cell_graphics_gpu", "--test", "offscreen_gpu", "--locked", "--", "--nocapture", "--test-threads=1"], True), ("build", ["cargo", "build", "--release", "--locked"], False), ("native", ["python3", "tests/x11_campaign.py", "target/release/izar"], True)]
+        stages += [("vulkan", ["vulkaninfo", "--summary"], True), ("gpu", ["cargo", "test", "-p", "izar-render", "--test", "campaign_gpu", "--test", "cell_graphics_gpu", "--test", "offscreen_gpu", "--locked", "--", "--nocapture", "--test-threads=1"], True), ("build", ["cargo", "build", "--release", "--locked"], False), ("native", ["python3", "tests/x11_campaign.py", "target/release/izar"], True)]
     for name, command, gpu in stages:
         if not stage(name, command, gpu):
             report["outcome"] = "INCOMPLETE" if report["stages"][-1]["status"] == "INCOMPLETE" else "FAILED"

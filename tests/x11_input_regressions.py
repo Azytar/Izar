@@ -22,7 +22,7 @@ def main():
         return 77
     binary = str(Path(sys.argv[1] if len(sys.argv) > 1 else "target/release/izar").resolve())
     selected = sys.argv[2] if len(sys.argv) > 2 else "all"
-    with tempfile.TemporaryDirectory(prefix="aura-input-") as directory:
+    with tempfile.TemporaryDirectory(prefix="izar-input-") as directory:
         root = Path(directory)
         (root / "izar").mkdir()
         (root / "izar" / "config.toml").write_text("[window]\ncolumns = 40\nlines = 12\npadding_x = 3\npadding_y = 5\n")
@@ -38,7 +38,7 @@ tty.setraw(0)
 control = os.open({str(control)!r}, os.O_RDONLY | os.O_NONBLOCK)
 pending = b""
 with open({str(keys)!r}, "wb", buffering=0) as output:
-    os.write(1, b"\\x1b[?25l\\x1b]0;AURA_INPUT_READY\\a")
+    os.write(1, b"\\x1b[?25l\\x1b]0;IZAR_INPUT_READY\\a")
     while True:
         ready, _, _ = select.select([0, control], [], [])
         for fd in ready:
@@ -57,18 +57,18 @@ with open({str(keys)!r}, "wb", buffering=0) as output:
         # needed to drive screen transitions while a mouse button is held.
         descriptor = os.open(control, os.O_RDWR | os.O_NONBLOCK)
         environment = dict(os.environ, SHELL=str(helper), XCOMPOSEFILE=str(compose), XDG_CONFIG_HOME=str(root))
-        with open(root / "aura.log", "wb") as log:
+        with open(root / "izar.log", "wb") as log:
             app = subprocess.Popen([binary], env=environment, stdout=log, stderr=log)
             try:
                 run("setxkbmap", "-layout", "us", "-variant", "", "-option", "")
                 window = window_for(app)
-                wait_for(lambda: keys.exists() and run("xdotool", "getwindowname", window).strip() == b"AURA_INPUT_READY", "raw shell not ready")
+                wait_for(lambda: keys.exists() and run("xdotool", "getwindowname", window).strip() == b"IZAR_INPUT_READY", "raw shell not ready")
                 serial = 0
 
                 def emit(data):
                     nonlocal serial
                     serial += 1
-                    title = f"AURA_INPUT_{serial}".encode()
+                    title = f"IZAR_INPUT_{serial}".encode()
                     os.write(descriptor, (data + b"\x1b]0;" + title + b"\a").hex().encode() + b"\n")
                     wait_for(lambda: run("xdotool", "getwindowname", window).strip() == title, "output not processed")
 
@@ -119,7 +119,7 @@ with open({str(keys)!r}, "wb", buffering=0) as output:
                     print("PASS: screen/mouse tracking transitions cancel local dragging; alternate shortcuts reach the PTY")
             except Exception:
                 log.flush()
-                print((root / "aura.log").read_text(errors="replace"), file=sys.stderr)
+                print((root / "izar.log").read_text(errors="replace"), file=sys.stderr)
                 raise
             finally:
                 run("xdotool", "keyup", "a", "mouseup", "1")

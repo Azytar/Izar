@@ -22,9 +22,9 @@ def main():
         print("SKIP: no dedicated X11 display")
         return 77
     base = dict(os.environ)
-    for name in ["AURA_DEBUG_KEYBOARD", "AURA_PERF"]:
+    for name in ["IZAR_DEBUG_KEYBOARD", "IZAR_PERF"]:
         base.pop(name, None)
-    for name in ["AURA_DEBUG_KEYBOARD", "AURA_PERF"]:
+    for name in ["IZAR_DEBUG_KEYBOARD", "IZAR_PERF"]:
         for value in ["", "false", "2"]:
             result = subprocess.run([binary], env=dict(base, **{name: value}, DISPLAY=":65534"), capture_output=True, timeout=10)
             assert result.returncode != 0 and f"{name} must be 0 or 1".encode() in result.stderr, result.stderr
@@ -34,7 +34,7 @@ def main():
         for trace in [b"DEBUG keyboard device=", b"DEBUG reload:", b"DEBUG key event:"]:
             assert trace not in image, trace
     combinations = [(None, None), ("0", "0"), ("0", "1"), ("1", "0"), ("1", "1")]
-    with tempfile.TemporaryDirectory(prefix="aura-diagnostics-") as directory:
+    with tempfile.TemporaryDirectory(prefix="izar-diagnostics-") as directory:
         root = Path(directory)
         for case, (keyboard, perf) in enumerate(combinations):
             home = root / str(case)
@@ -62,7 +62,7 @@ while True:
 ''')
             helper.chmod(0o755)
             settings = dict(base, SHELL=str(helper), XDG_CONFIG_HOME=str(home))
-            for name, value in [("AURA_DEBUG_KEYBOARD", keyboard), ("AURA_PERF", perf)]:
+            for name, value in [("IZAR_DEBUG_KEYBOARD", keyboard), ("IZAR_PERF", perf)]:
                 if value is not None: settings[name] = value
             log_path = home / "stderr"
             with log_path.open("wb") as log:

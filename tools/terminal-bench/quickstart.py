@@ -19,11 +19,11 @@ import simple_report
 
 
 def parser():
-    cli = argparse.ArgumentParser(prog='tools/benchmark.sh', description='Compara Aura con otros terminales y muestra barras gráficas.')
+    cli = argparse.ArgumentParser(prog='tools/benchmark.sh', description='Compara Izar con otros terminales y muestra barras gráficas.')
     cli.add_argument('--quick', action='store_true', help='prueba corta de funcionamiento; no sirve para rankings estables')
-    cli.add_argument('--output', type=Path, help='carpeta NUEVA fuera de Git; por defecto ~/.local/state/aura/benchmarks/')
+    cli.add_argument('--output', type=Path, help='carpeta NUEVA fuera de Git; por defecto ~/.local/state/izar/benchmarks/')
     cli.add_argument('--config', type=Path, help='TOML personalizado; normalmente no hace falta')
-    cli.add_argument('--aura', help='ruta al binario Izar; por defecto target/release/izar o PATH')
+    cli.add_argument('--izar', help='ruta al binario Izar; por defecto target/release/izar o PATH')
     cli.add_argument('--build', action='store_true', help='compilar Izar en release antes de medir')
     cli.add_argument('--font', help='familia Fontconfig; por defecto DejaVu Sans Mono o su sustituta disponible')
     session = cli.add_mutually_exclusive_group()
@@ -40,7 +40,7 @@ def parser():
     return cli
 
 
-def discover(aura=None, font=None, *, allow_missing_aura=False):
+def discover(izar=None, font=None, *, allow_missing_izar=False):
     match = subprocess.run(['fc-match', '-f', '%{family}\n%{file}', font or 'DejaVu Sans Mono'],
                            capture_output=True, text=True, check=True, timeout=10)
     family, path = match.stdout.strip().split('\n', 1)
@@ -49,14 +49,14 @@ def discover(aura=None, font=None, *, allow_missing_aura=False):
                   font_pixels=14.0, dpi=96.0, columns=80, rows=24, history=10000, terminal=[])
     omissions = []
     for kind in KINDS:
-        if kind == 'aura':
+        if kind == 'izar':
             local = ROOT / 'target/release/izar'
-            binary = aura if aura else (str(local) if local.is_file() and os.access(local, os.X_OK) else shutil.which('aura'))
+            binary = izar if izar else (str(local) if local.is_file() and os.access(local, os.X_OK) else shutil.which('izar'))
         else:
             binary = shutil.which(kind)
         if not binary:
-            if kind == 'aura' and not allow_missing_aura:
-                raise ValueError('No se encuentra Aura. Usa --build o --aura /ruta/al/binario.')
+            if kind == 'izar' and not allow_missing_izar:
+                raise ValueError('No se encuentra Izar. Usa --build o --izar /ruta/al/binario.')
             omissions.append(dict(terminal=kind, reason='no instalado'))
             continue
         entry = dict(id=kind, kind=kind, binary=str(Path(binary).resolve()), required=True)
@@ -90,7 +90,7 @@ def preflight(config):
     if failed:
         raise ValueError('No se pueden ejecutar estos terminales: ' + '; '.join(failed))
     if sum(v['status'] == 'available' for v in identities.values()) < 2:
-        raise ValueError('Instala al menos otro emulador además de Aura: Alacritty, Kitty, WezTerm o xterm.')
+        raise ValueError('Instala al menos otro emulador además de Izar: Alacritty, Kitty, WezTerm o xterm.')
     return identities
 
 
@@ -141,8 +141,8 @@ def main(argv=None):
             show_failures(session)
             show_report(session, args.no_open)
             return 0
-        if args.config and (args.aura or args.font or args.build):
-            raise ValueError('--config no se combina con --aura, --font ni --build.')
+        if args.config and (args.izar or args.font or args.build):
+            raise ValueError('--config no se combina con --izar, --font ni --build.')
         profile = 'quick' if args.quick else 'standard'
         settings = PROFILES[profile] | dict(seed=0x41555241, timeout=30, profile=profile)
         for field in ['repetitions', 'warmups']:
@@ -158,7 +158,7 @@ def main(argv=None):
             subprocess.run(['cargo', 'build', '--release', '--locked'], cwd=ROOT, check=True)
         if not args.config and not shutil.which('fc-match'):
             raise ValueError('Falta fc-match (Fontconfig).')
-        config, omissions = (load_config(args.config), []) if args.config else discover(args.aura, args.font, allow_missing_aura=args.list)
+        config, omissions = (load_config(args.config), []) if args.config else discover(args.izar, args.font, allow_missing_izar=args.list)
         identities = adapters.identify_all(config['terminal']) if args.list else preflight(config)
         print('Emuladores: ' + ', '.join(f'{name} ({v.get("version", v["status"])})' for name, v in identities.items()))
         print(f'Fuente: {config["font_family"]} · {config["font_file"]}')
@@ -173,10 +173,10 @@ def main(argv=None):
         dependencies(not args.display, args.nvim)
         if args.nvim and (config['columns'] < 12 or config['rows'] < 8):
             raise ValueError('La prueba Neovim necesita al menos 12 columnas y 8 filas.')
-        nvim = adapters.identify(dict(binary='nvim', kind='aura')) if args.nvim else None
+        nvim = adapters.identify(dict(binary='nvim', kind='izar')) if args.nvim else None
         if nvim and nvim['status'] != 'available':
             raise ValueError('Neovim no se puede ejecutar: ' + nvim.get('error', ''))
-        base = Path(os.environ.get('XDG_STATE_HOME', str(Path.home() / '.local/state'))) / 'aura/benchmarks'
+        base = Path(os.environ.get('XDG_STATE_HOME', str(Path.home() / '.local/state'))) / 'izar/benchmarks'
         session = outside_checkout(args.output or (base / (datetime.now(timezone.utc).strftime('%Y%m%d-%H%M%S') + '-' + uuid.uuid4().hex[:8])))
         session.mkdir(parents=True, mode=0o700, exist_ok=False)
         write_config(session / 'comparison.toml', config)

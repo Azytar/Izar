@@ -12,20 +12,20 @@ from x11_daily_use import capture, run, wait_for, window_for
 def main():
     missing = [name for name in ["xdotool", "xdpyinfo", "xwd", "magick", "vulkaninfo"] if not shutil.which(name)]
     if missing:
-        if os.environ.get("AURA_REQUIRE_GPU") == "1":
+        if os.environ.get("IZAR_REQUIRE_GPU") == "1":
             raise RuntimeError(f"required graphics tools missing: {missing}")
         print(f"SKIP: {missing}")
         return 77
     for command in [["xdpyinfo"], ["vulkaninfo", "--summary"]]:
         if subprocess.run(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode:
-            if os.environ.get("AURA_REQUIRE_GPU") == "1":
+            if os.environ.get("IZAR_REQUIRE_GPU") == "1":
                 raise RuntimeError(f"required graphics unavailable: {command}")
             print(f"SKIP: {command}")
             return 77
     binary = str(Path(sys.argv[1] if len(sys.argv) > 1 else "target/release/izar").resolve())
     names = [line.split() for line in (Path(__file__).parent / "campaign/sextant-cells.txt").read_text().splitlines() if not line.startswith("#")]
     assert len(names) == 60
-    sizes = [9, 12, 17, 18, 23, 36] if os.environ.get("AURA_PROFILE") == "exhaustive" else [14, 18]
+    sizes = [9, 12, 17, 18, 23, 36] if os.environ.get("IZAR_PROFILE") == "exhaustive" else [14, 18]
     first, final, background = (244, 247, 73), (80, 210, 240), (24, 24, 24)
 
     def frame(color):
@@ -35,7 +35,7 @@ def main():
             data += f"\x1b[{row + 1};1H".encode() + text.encode()
         return data + "\x1b[8;10H█".encode()
 
-    with tempfile.TemporaryDirectory(prefix="aura-sextants-") as directory:
+    with tempfile.TemporaryDirectory(prefix="izar-sextants-") as directory:
         root = Path(directory)
         processes, descriptors, logs = [], [], []
         try:

@@ -1,17 +1,17 @@
 [workspace]
 members = [
-    "crates/aura-app",
-    "crates/aura-config",
-    "crates/aura-core",
-    "crates/aura-pty",
-    "crates/aura-render",
-    "crates/aura-text",
+    "crates/izar-app",
+    "crates/izar-config",
+    "crates/izar-core",
+    "crates/izar-pty",
+    "crates/izar-render",
+    "crates/izar-text",
 ]
 resolver = "3"
 
 [workspace.package]
 edition = "2024"
-license = "GPL-3.0-only"
+license = "GPL-3.0-or-later"
 rust-version = "1.88"
 
 [workspace.lints.rust]

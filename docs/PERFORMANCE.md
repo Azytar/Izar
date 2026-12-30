@@ -9,7 +9,7 @@ Native profiles include the graphics driver: llvmpipe executes shaders on the
 CPU and cannot establish physical-GPU bottlenecks. Keep these profiles and all
 new measurements outside the checkout.
 
-For automated comparisons across Aura, Alacritty, Kitty, WezTerm and xterm,
+For automated comparisons across Izar, Alacritty, Kitty, WezTerm and xterm,
 see [the multi-terminal harness](TERMINAL_BENCHMARKS.md). Its reproducible
 workloads generate private HTML/CSV/JSON/SVG artifacts outside Git checkouts.
 `./tools/benchmark.sh` automates discovery and displays linear median bars in
@@ -87,7 +87,7 @@ typing at `xdotool --delay 8`:
 | Key event to present call, p95 | 17.86 ms | 5.41 ms |
 | 20 MB PTY flood, wall time | 4.62 s | 0.68 s |
 
-These are single-run host intervals from `AURA_PERF`, not presentation-
+These are single-run host intervals from `IZAR_PERF`, not presentation-
 confirmed timings; `vkQueuePresentKHR` returning does not prove the pixels
 reached the screen. GPU engine time came from `drm-engine-gfx` in
 `/proc/<pid>/fdinfo`, attributed to the process rather than to the global
@@ -106,7 +106,7 @@ engine time.
 For a **CPU-only** microbenchmark (not a presentation benchmark), run:
 
 ```sh
-cargo test --release -p aura-render --lib \
+cargo test --release -p izar-render --lib \
   background_coverage_cursor_blink_microbenchmark -- --ignored --nocapture
 ```
 
@@ -134,7 +134,7 @@ scalar index and a bounded cluster memo, so cache hits avoid face resolution
 and owned-key allocation. The event loop caches X11 title atoms and host
 properties and takes one clock snapshot per pass.
 
-The `AURA_PERF` `parse` interval covers `Terminal::process`; refreshing host
+The `IZAR_PERF` `parse` interval covers `Terminal::process`; refreshing host
 query properties once before the bounded PTY drain is outside that interval.
 Older builds refreshed those properties inside each read's parse interval, so
 compare whole-workload time and CPU when evaluating that change.
@@ -198,7 +198,7 @@ The original table below records an earlier run of the benchmark binaries.
 The resize follow-up at the end records a separate environment and comparison:
 
 ```sh
-cargo bench --offline -p aura-core -p aura-text
+cargo bench --offline -p izar-core -p izar-text
 ```
 
 Original environment: AMD Radeon Vega 3 Graphics (RADV RAVEN2), Mesa 26.2.4, Linux 7.2.7,
@@ -255,7 +255,7 @@ they need a live display and a stable comparison harness:
   hyperlink sidecars.
 - **Comparison against Kitty or Alacritty.** Not performed. Any comparison
   needs identical hardware, identical font and size, identical configuration,
-  and the same workload, and none of that has been set up. AURA makes no
+  and the same workload, and none of that has been set up. IZAR makes no
   performance claim against other terminals.
 
 ## Design decisions the numbers support
@@ -276,7 +276,7 @@ they need a live display and a stable comparison harness:
 
 ```sh
 cargo build --release
-cargo bench --offline -p aura-core -p aura-text
+cargo bench --offline -p izar-core -p izar-text
 ```
 
 `cargo bench` also runs the crates' unit tests, so the output includes the test
@@ -347,28 +347,28 @@ regression before measurement. Reproduce with separate target directories:
 
 ```sh
 # Use a dedicated X11 display with Vulkan and DejaVu available.
-git worktree add --detach /tmp/aura-resize-baseline 29c9056
-CARGO_TARGET_DIR=/tmp/aura-resize-baseline-target cargo build --release --locked \
-  --manifest-path /tmp/aura-resize-baseline/Cargo.toml
+git worktree add --detach /tmp/izar-resize-baseline 29c9056
+CARGO_TARGET_DIR=/tmp/izar-resize-baseline-target cargo build --release --locked \
+  --manifest-path /tmp/izar-resize-baseline/Cargo.toml
 cargo build --release --locked
-python3 tests/x11_zoom_latency.py /tmp/aura-resize-baseline-target/release/izar
+python3 tests/x11_zoom_latency.py /tmp/izar-resize-baseline-target/release/izar
 python3 tests/x11_zoom_latency.py target/release/izar
-cargo bench --offline -p aura-core --bench workloads
+cargo bench --offline -p izar-core --bench workloads
 ```
 
 ### Flicker and correctness
 
 The resize flash was separately reproduced: X11's default ForgetGravity
 cleared the old window image, and the window background was always black.
-Aura now requests NorthWest bit gravity and resolves the configured background
+Izar now requests NorthWest bit gravity and resolves the configured background
 through the X11 colormap. X11 preserves the overlapping old frame and paints
 new strips in the configured color until Vulkan presents the new geometry.
 
-The X11 regression pauses **only Aura**, resizes the still-running X server's
+The X11 regression pauses **only Izar**, resizes the still-running X server's
 window, and compares the intermediate pixels. Both expansion and shrinking
 preserve their overlap; exposed strips have the expected configured color.
-It then resumes Aura and verifies zoom reset and ordinary resize bursts.
-Failures retain XWD captures under `AURA_ARTIFACTS` or `target/resize-evidence`.
+It then resumes Izar and verifies zoom reset and ordinary resize bursts.
+Failures retain XWD captures under `IZAR_ARTIFACTS` or `target/resize-evidence`.
 This checks the otherwise brief intermediate erase rather than only the final
 settled image. It passed with the fix and fails against the baseline.
 

@@ -1,8 +1,8 @@
 # Configuration
 
-Aura loads `~/.config/aura/config.toml` (or `$XDG_CONFIG_HOME/aura/config.toml`).
-Use `aura --config-file PATH` to select another file. `aura --print-config` prints
-an editable example, and `aura --config-file PATH --check-config` validates it
+Izar loads `~/.config/izar/config.toml` (or `$XDG_CONFIG_HOME/izar/config.toml`).
+Use `izar --config-file PATH` to select another file. `izar --print-config` prints
+an editable example, and `izar --config-file PATH --check-config` validates it
 without opening a display or starting a child. `--doctor` also accepts that path.
 
 Every section is optional. Unknown names, wrong types and invalid bounds produce
@@ -80,7 +80,7 @@ in that order; GTK3 precedes GTK4 within each location.
 
 Xresources/XSettings updates apply through X11 events. GTK files use the existing
 one-second configuration tick, including atomic file replacement; changing the
-desktop pointer does not require restarting Aura or enabling TOML live reload.
+desktop pointer does not require restarting Izar or enabling TOML live reload.
 No environment queries or theme loads run per keypress/frame. Theme search
 follows `XCURSOR_PATH` or standard icon directories. Missing/malformed settings
 and images retain a visible fallback. These settings affect the mouse pointer;
@@ -100,7 +100,7 @@ EDITOR = "nvim"
 
 Arguments are passed directly, without an intermediate command-line parser.
 The directory and environment apply only to the child. With no explicit program
-or arguments, Aura keeps its configured interactive login-shell selection.
+or arguments, Izar keeps its configured interactive login-shell selection.
 
 ## Repaint scheduling
 

@@ -110,20 +110,20 @@ inspection APIs or unsafe blocks were added for this campaign.
 ## Stable replay
 
 ```sh
-AURA_REPLAY="$PWD/tests/campaign/cases/combining-resize.case" \
-  cargo test -p aura-core terminal::campaign::replay_cases --locked -- --nocapture
-AURA_REPLAY="$PWD/tests/campaign/cases/insert-wide-link.case" \
-  cargo test -p aura-core terminal::campaign::replay_cases --locked -- --nocapture
+IZAR_REPLAY="$PWD/tests/campaign/cases/combining-resize.case" \
+  cargo test -p izar-core terminal::campaign::replay_cases --locked -- --nocapture
+IZAR_REPLAY="$PWD/tests/campaign/cases/insert-wide-link.case" \
+  cargo test -p izar-core terminal::campaign::replay_cases --locked -- --nocapture
 ```
 
-The header is `AURA-CASE 1`, followed by `property state|model|combining`
+The header is `IZAR-CASE 1`, followed by `property state|model|combining`
 and `size WIDTH HEIGHT HISTORY`. Each subsequent line is an action:
 `bytes HEX` (`-` means empty), `resize W H`, `view SIGNED_ROWS`, `limit N`,
 `select ROW COL ROW COL`, `clear`, or `edit OP ROW COL N`.
 Edit operations 0..8 are write/ECH/EL/ICH/DCH/SU/SD/IL/DL; counts are
 `N+1`, writes use `a + N%26`, and edit coordinates wrap modulo the current
 grid dimensions. Positive `view` scrolls up, negative down. Comments start
-with `#`. Replay needs no random generation. Without `AURA_REPLAY`, the
+with `#`. Replay needs no random generation. Without `IZAR_REPLAY`, the
 replay test loads all tracked `.case` files in sorted order.
 
 Failures report property, first failing action, seed/settings and save a
@@ -131,8 +131,8 @@ shrunk concrete case. The runner checks that encoding/decoding reproduces
 the failure before reporting it. `proptest-regressions` retains its seeds;
 manual further reductions are kept as concrete cases alongside the original
 shrunk evidence. The two bug replays were run before and after their fixes.
-The text format is `AURA-TEXT-1 SIZE_INDEX BOLD ITALIC UTF8_HEX` (indices
-0..2, booleans 0/1); replay via `AURA_TEXT_REPLAY=path cargo test -p aura-text
+The text format is `IZAR-TEXT-1 SIZE_INDEX BOLD ITALIC UTF8_HEX` (indices
+0..2, booleans 0/1); replay via `IZAR_TEXT_REPLAY=path cargo test -p izar-text
 campaign:: --locked -- --nocapture`.
 
 ## Rendering and evaluating the tests
@@ -159,7 +159,7 @@ Failures save expected/actual/diff PPMs.
 The initial native harness exposed two harness defects: an invalid conservation
 assumption when zoom discarded occupied rows, and black captures of occluded
 Xvfb windows. The final fixture has spare rows/columns, raises windows before
-capture and checks content. These were not attributed to Aura.
+capture and checks content. These were not attributed to Izar.
 
 ```sh
 python3 tests/campaign/mutations.py target/campaign/mutations
@@ -183,13 +183,13 @@ so the original corpus is still useful.
 
 ```sh
 mkdir -p target/campaign/fuzz-corpus
-cp crates/aura-core/fuzz/corpus/vt_parser/* target/campaign/fuzz-corpus/
-cargo +nightly-2026-10-10 fuzz run --fuzz-dir crates/aura-core/fuzz \
+cp crates/izar-core/fuzz/corpus/vt_parser/* target/campaign/fuzz-corpus/
+cargo +nightly-2026-10-10 fuzz run --fuzz-dir crates/izar-core/fuzz \
   vt_parser target/campaign/fuzz-corpus -- \
   -runs=10000 -max_len=8192 -timeout=5 -seed=1096110657
-cargo fmt --manifest-path crates/aura-core/fuzz/Cargo.toml -- --check
+cargo fmt --manifest-path crates/izar-core/fuzz/Cargo.toml -- --check
 cargo +nightly-2026-10-10 check \
-  --manifest-path crates/aura-core/fuzz/Cargo.toml --locked
+  --manifest-path crates/izar-core/fuzz/Cargo.toml --locked
 ```
 
 The retained log shows libFuzzer coverage counters/PC tables; the binary
@@ -201,7 +201,7 @@ this is coverage-guided fuzzing, not a mathematical result. A preceding
 
 Environment: Linux x86_64, Rust 1.96.0, MSRV check with 1.88.0,
 nightly-2026-10-10 and cargo-fuzz 0.12.0. Tools/libraries were restored to
-`/workspace/.aura-env` using the saved environment setup, without system
+`/workspace/.izar-env` using the saved environment setup, without system
 configuration changes. Vulkan used **software** llvmpipe, Mesa 25.0.7,
 LLVM 19.1.7, API 1.4.305; no instance validation layers were installed.
 X11 ran on our dedicated Xvfb `:99`. The environment evidence includes font

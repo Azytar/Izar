@@ -12,7 +12,7 @@ import time
 ROOT = Path(__file__).resolve().parents[2]
 OUTPUT = Path(sys.argv[1] if len(sys.argv) > 1 else ROOT / "target/campaign/mutations").resolve()
 OUTPUT.mkdir(parents=True, exist_ok=True)
-ENV = dict(os.environ, AURA_PROFILE="quick", AURA_REQUIRE_GPU="1", PYTHONDONTWRITEBYTECODE="1")
+ENV = dict(os.environ, IZAR_PROFILE="quick", IZAR_REQUIRE_GPU="1", PYTHONDONTWRITEBYTECODE="1")
 RESULTS = []
 
 
@@ -33,9 +33,9 @@ def command(label, args):
 
 
 mutations = [
-    ("braille", "shaders/cell_graphics.glsl", "uint[](0u, 3u, 1u", "uint[](3u, 0u, 1u", ["cargo", "test", "-p", "aura-render", "--test", "campaign_gpu", "unicode_named_braille", "--locked", "--", "--nocapture"], "pattern="),
-    ("wide-repair", "crates/aura-core/src/grid.rs", "            cells[column] = Cell::EMPTY;\n            // Invalid clipped", "            let _retained_invalid_cell = cells[column];\n            // Invalid clipped", ["cargo", "test", "-p", "aura-core", "terminal::campaign::replay_cases", "--locked", "--", "--nocapture"], "orphan leading"),
-    ("dirty-update", "crates/aura-render/src/lib.rs", "    } else {\n        dirty\n    }\n}", "    } else {\n        Vec::new()\n    }\n}", ["python3", "tests/x11_campaign.py", "target/release/izar"], "native reference missing required blue background"),
+    ("braille", "shaders/cell_graphics.glsl", "uint[](0u, 3u, 1u", "uint[](3u, 0u, 1u", ["cargo", "test", "-p", "izar-render", "--test", "campaign_gpu", "unicode_named_braille", "--locked", "--", "--nocapture"], "pattern="),
+    ("wide-repair", "crates/izar-core/src/grid.rs", "            cells[column] = Cell::EMPTY;\n            // Invalid clipped", "            let _retained_invalid_cell = cells[column];\n            // Invalid clipped", ["cargo", "test", "-p", "izar-core", "terminal::campaign::replay_cases", "--locked", "--", "--nocapture"], "orphan leading"),
+    ("dirty-update", "crates/izar-render/src/lib.rs", "    } else {\n        dirty\n    }\n}", "    } else {\n        Vec::new()\n    }\n}", ["python3", "tests/x11_campaign.py", "target/release/izar"], "native reference missing required blue background"),
 ]
 try:
     for name, relative, old, new, test, expected in mutations:
@@ -43,11 +43,11 @@ try:
         original = path.read_bytes()
         text = original.decode()
         assert text.count(old) == 1, f"mutation anchor not unique: {name}"
-        ENV["AURA_ARTIFACTS"] = str(OUTPUT / name)
+        ENV["IZAR_ARTIFACTS"] = str(OUTPUT / name)
         if name == "wide-repair":
-            ENV["AURA_REPLAY"] = str(ROOT / "tests/campaign/cases/wide-delete.case")
+            ENV["IZAR_REPLAY"] = str(ROOT / "tests/campaign/cases/wide-delete.case")
         else:
-            ENV.pop("AURA_REPLAY", None)
+            ENV.pop("IZAR_REPLAY", None)
         before = hashlib.sha256(original).hexdigest()
         try:
             path.write_text(text.replace(old, new, 1))

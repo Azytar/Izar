@@ -18,74 +18,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "aura-app"
-version = "0.1.0"
-dependencies = [
- "as-raw-xcb-connection",
- "ash",
- "aura-config",
- "aura-core",
- "aura-pty",
- "aura-render",
- "aura-text",
- "base64",
- "libc",
- "toml",
- "x11rb",
- "xkbcommon",
-]
-
-[[package]]
-name = "aura-config"
-version = "0.1.0"
-dependencies = [
- "aura-core",
- "aura-pty",
- "aura-text",
- "dirs",
- "toml",
-]
-
-[[package]]
-name = "aura-core"
-version = "0.1.0"
-dependencies = [
- "aura-text",
- "proptest",
- "unicode-segmentation",
- "unicode-width",
-]
-
-[[package]]
-name = "aura-pty"
-version = "0.1.0"
-dependencies = [
- "aura-core",
- "libc",
-]
-
-[[package]]
-name = "aura-render"
-version = "0.1.0"
-dependencies = [
- "ash",
- "aura-config",
- "aura-core",
- "aura-text",
- "bytemuck",
-]
-
-[[package]]
-name = "aura-text"
-version = "0.1.0"
-dependencies = [
- "proptest",
- "rustybuzz",
- "swash",
- "unicode-script",
-]
-
-[[package]]
 name = "autocfg"
 version = "1.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -219,6 +151,74 @@ checksum = "cc4e190f5d26ca7051642629da2c52fc03bde85a03197c99408dcd291734c855"
 dependencies = [
  "equivalent",
  "hashbrown",
+]
+
+[[package]]
+name = "izar-app"
+version = "0.1.0"
+dependencies = [
+ "as-raw-xcb-connection",
+ "ash",
+ "base64",
+ "izar-config",
+ "izar-core",
+ "izar-pty",
+ "izar-render",
+ "izar-text",
+ "libc",
+ "toml",
+ "x11rb",
+ "xkbcommon",
+]
+
+[[package]]
+name = "izar-config"
+version = "0.1.0"
+dependencies = [
+ "dirs",
+ "izar-core",
+ "izar-pty",
+ "izar-text",
+ "toml",
+]
+
+[[package]]
+name = "izar-core"
+version = "0.1.0"
+dependencies = [
+ "izar-text",
+ "proptest",
+ "unicode-segmentation",
+ "unicode-width",
+]
+
+[[package]]
+name = "izar-pty"
+version = "0.1.0"
+dependencies = [
+ "izar-core",
+ "libc",
+]
+
+[[package]]
+name = "izar-render"
+version = "0.1.0"
+dependencies = [
+ "ash",
+ "bytemuck",
+ "izar-config",
+ "izar-core",
+ "izar-text",
+]
+
+[[package]]
+name = "izar-text"
+version = "0.1.0"
+dependencies = [
+ "proptest",
+ "rustybuzz",
+ "swash",
+ "unicode-script",
 ]
 
 [[package]]

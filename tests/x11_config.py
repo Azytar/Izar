@@ -12,7 +12,7 @@ from x11_protocols import Fixture, cursor_is_hidden
 
 def main():
     binary = str(Path(sys.argv[1] if len(sys.argv) > 1 else "target/release/izar").resolve())
-    with tempfile.TemporaryDirectory(prefix="aura-config-") as directory:
+    with tempfile.TemporaryDirectory(prefix="izar-config-") as directory:
         root = Path(directory)
         (root / "izar").mkdir()
         (root / "work").mkdir()
@@ -36,7 +36,7 @@ program={json.dumps(str(root / "shell"))}
 args=["configured"]
 working_directory={json.dumps(str(root / "work"))}
 [env]
-AURA_CONFIG_TEST="child-value"
+IZAR_CONFIG_TEST="child-value"
 [keyboard]
 use_default_bindings=false
 [[keyboard.bindings]]

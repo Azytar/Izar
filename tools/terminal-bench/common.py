@@ -29,7 +29,7 @@ PROFILES = {
         idle_seconds=2.0,
     ),
 }
-KINDS = ("aura", "alacritty", "kitty", "wezterm", "xterm")
+KINDS = ("izar", "alacritty", "kitty", "wezterm", "xterm")
 
 
 def outside_checkout(path):
@@ -171,11 +171,11 @@ def load_config(path):
             or any(type(v) is not int or not -16 <= v <= 16 for v in spacing)
         ):
             raise ValueError("cell_spacing must contain two integers in -16..16")
-        if entry["kind"] == "aura" and any(v < 0 for v in spacing):
-            raise ValueError("Aura cell spacing must be nonnegative")
-        if any(spacing) and entry["kind"] not in ("aura", "alacritty", "kitty"):
+        if entry["kind"] == "izar" and any(v < 0 for v in spacing):
+            raise ValueError("Izar cell spacing must be nonnegative")
+        if any(spacing) and entry["kind"] not in ("izar", "alacritty", "kitty"):
             raise ValueError(
-                "nonzero cell_spacing is supported only for Aura, Alacritty and Kitty"
+                "nonzero cell_spacing is supported only for Izar, Alacritty and Kitty"
             )
         if (
             not isinstance(entry["binary"], str)

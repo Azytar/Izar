@@ -11,7 +11,7 @@ xterm compatibility or validation on physical GPUs.
 | --- | --- | --- |
 | Caps Lock, Shift and layouts | The app selected only two slots from the core X11 mapping. It ignored XKB key types, lock semantics, groups and AltGr. | Use libxkbcommon's X11 map and the modifiers/group from each KeyPress snapshot. Reload on XKB map changes. This preserves queued-event semantics and delegates layout rules to the system instead of inventing case tables. Compose handles dead keys without emitting incomplete characters. |
 | Navigation and shortcuts | Modifier bytes for special keys were missing; zoom scanned all levels of a key and could consume a different shifted symbol. The keypad-add keysym was also wrong. | Encode xterm navigation/function-key modifiers, backtab, control bytes and application keypad mode. Match zoom only against the resolved symbol. AltGr-consumed modifiers do not become Ctrl/Alt shortcuts. SGR mouse release keeps the original button code. |
-| ncurses redraws | CSI X was ignored and erasure/insert/delete/scroll operations generated default-background blanks. htop's captured output uses X, K and scroll regions, so stale text and incorrect colored gaps were possible. | Implement ECH and background-color erasure throughout the terminal layer. Preserve wide-cell ownership and remove erased grapheme/link sidecars. Add SU/SD, REP, insert mode and programmable tabs. Keep glyph-independent semantics in aura-core. |
+| ncurses redraws | CSI X was ignored and erasure/insert/delete/scroll operations generated default-background blanks. htop's captured output uses X, K and scroll regions, so stale text and incorrect colored gaps were possible. | Implement ECH and background-color erasure throughout the terminal layer. Preserve wide-cell ownership and remove erased grapheme/link sidecars. Add SU/SD, REP, insert mode and programmable tabs. Keep glyph-independent semantics in izar-core. |
 | VT dispatch and localized titles | Unrecognized CSI intermediates could fall through to ordinary commands. OSC/DCS treated a raw 0x9C continuation inside UTF-8, such as Ü, as ST. | Separate CSI namespaces and retain lexical UTF-8 state across control-string fragments. Standalone C1 ST still terminates strings; UTF-8 payload stays out of the grid. |
 | Narrow glyphs and resize | Text coordinates were normalized by the grid but expanded across the whole window viewport, including padding and incomplete cells. Background lookup used font strides, so the two passes disagreed. | Use a viewport with exact cell pixel dimensions and explicit padding. Apply configured spacing consistently to render, resize and mouse coordinates. Clear gutters with the palette background. The same rasterized i remains byte-identical after a fractional-cell resize. |
 | Cursor and overhang | Bar and underline cursors inverted the whole glyph like block cursors. Italic/accent overhang could repaint neighboring cells. | Invert glyph foreground only for a block cursor; clip glyph fragments to their owning cell or wide pair. GPU tests compare pixels outside thin cursor stripes. |
@@ -22,7 +22,7 @@ xterm compatibility or validation on physical GPUs.
 
 The XKB dependency adds two Rust crates (`xkbcommon` and `xkeysym`) and native
 XKB link libraries. It replaces the incomplete manual keyboard table; no
-window toolkit or OS dependency was introduced into aura-core. The declared
+window toolkit or OS dependency was introduced into izar-core. The declared
 minimum Rust version is now 1.88, matching the let-chains already used by the
 repository.
 
@@ -99,7 +99,7 @@ commits; artifacts must not be shared between distinct copies of one package.
   environment, and restoration of local-only commits in a fresh task has not
   been independently verified. A Git bundle is retained outside the checkout.
 
-Session evidence is in `/workspace/aura-audit`: baseline regression failures,
+Session evidence is in `/workspace/izar-audit`: baseline regression failures,
 VT capture, reference comparison, check/clippy/test/build logs, fuzz log and
 native X11/shell results. Reusable installation and startup instructions are
-in `/workspace/aura-env` and in the saved environment draft.
+in `/workspace/izar-env` and in the saved environment draft.

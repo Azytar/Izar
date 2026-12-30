@@ -1,43 +1,43 @@
 # Architecture
 
-AURA is a workspace of small crates with one strict rule: a crate may only
+IZAR is a workspace of small crates with one strict rule: a crate may only
 depend on a crate below it in this diagram, and nothing depends on the window
 system except the top two.
 
 ```
                   ┌──────────────┐
-                  │  aura-app    │  window, event loop, clipboard, PTY pump
+                  │  izar-app    │  window, event loop, clipboard, PTY pump
                   └───┬───┬───┬──┘
                       │   │   │
         ┌─────────────┘   │   └──────────────┐
         │                 │                  │
 ┌───────▼───────┐ ┌───────▼────────┐ ┌───────▼────────┐
-│ aura-platform │ │  aura-render   │ │  aura-config   │
+│ izar-platform │ │  izar-render   │ │  izar-config   │
 │ (X11 today)   │ │ cells+glyphs   │ │ TOML + geometry│
 └───┬───────────┘ └───┬────────────┘ └───────┬────────┘
     │                 │                      │
     │         ┌───────▼────────┐             │
-    │         │   aura-text    │◄────────────┘
+    │         │   izar-text    │◄────────────┘
     │         │ shaping/raster │
     │         └───────┬────────┘
     │                 │
 ┌───▼─────────────────▼──┐
-│       aura-core        │  parser, grid, terminal state. No OS, no GPU, no I/O.
+│       izar-core        │  parser, grid, terminal state. No OS, no GPU, no I/O.
 └───────────┬───────────┘
             │ (probe)
         ┌───▼────┐
-        │aura-pty│  openpty, setsid, TIOCSCTTY, TIOCSWINSZ
+        │izar-pty│  openpty, setsid, TIOCSCTTY, TIOCSWINSZ
         └────────┘
 ```
 
-`aura-core` never calls `libc`, never touches the filesystem, and never knows
+`izar-core` never calls `libc`, never touches the filesystem, and never knows
 a font or a GPU exists. That is what makes the parser, grid, scrollback, and
-reflow testable without a display, and it is why `aura-pty` exists as a
+reflow testable without a display, and it is why `izar-pty` exists as a
 separate crate: every pseudoterminal syscall lives in one auditable place.
 
 ## Crates
 
-### `aura-core`
+### `izar-core`
 
 VT state. Three modules:
 
@@ -57,7 +57,7 @@ VT state. Three modules:
 replies out (for `DSR`-style queries). It never spawns anything and never
 executes anything the child sends.
 
-### `aura-pty`
+### `izar-pty`
 
 Linux pseudoterminal ownership. The only place `openpty`, `setsid`,
 `TIOCSCTTY`, and `TIOCSWINSZ` are called.
@@ -70,7 +70,7 @@ Linux pseudoterminal ownership. The only place `openpty`, `setsid`,
   up, and if the child is still alive its whole process group is killed. This
   is what keeps a closed window from leaving an orphaned shell.
 
-### `aura-text`
+### `izar-text`
 
 Font discovery, shaping, rasterization, and the glyph atlas. Built on `rustybuzz`
 for shaping and `swash` for rasterization.
@@ -86,7 +86,7 @@ for shaping and `swash` for rasterization.
 - Fallback faces load on the first primary miss, so a plain session never pays
   for CJK or emoji.
 
-### `aura-render`
+### `izar-render`
 
 Terminal drawing on top of Vulkan. It owns no window-system types beyond a raw
 connection used to create a surface.
@@ -104,23 +104,23 @@ connection used to create a surface.
   into an image and reading it back. The GPU tests go through it, which is why
   they can assert on actual pixel values.
 
-### `aura-config`
+### `izar-config`
 
 TOML discovery, validation, and geometry.
 
 - Every section is optional. A configuration that only sets colours, or only
   the window, loads with everything else at its defaults. A missing file yields
-  the defaults, with no warning, because AURA is fully usable with no file.
+  the defaults, with no warning, because IZAR is fully usable with no file.
 - `FontGeometry` is the single source of truth for window pixels, grid size,
   PTY winsize, and renderer size. Two independent calculations of "how big is a
   cell" is the bug this type exists to prevent.
 - `Palette` is data only. It does not know about Vulkan, so the renderer keeps
   full control of its own texture encoding.
 
-### `aura-app`
+### `izar-app`
 
 The binary. Owns the X11 connection, the epoll loop, the PTY pump, keyboard
-and mouse translation, and the clipboard. This is where AURA is allowed to
+and mouse translation, and the clipboard. This is where IZAR is allowed to
 depend on everything.
 
 ## Event loop
@@ -149,14 +149,14 @@ or synchronised.
 
 ## Invariants worth preserving
 
-1. `aura-core` has no `libc`, no file I/O, and no GPU dependency.
+1. `izar-core` has no `libc`, no file I/O, and no GPU dependency.
 2. A chunk boundary never changes the event stream the parser produces. The
    fuzz target asserts this over random input.
 3. A wide cell's two halves are created and cleared together; no operation can
    leave a spacer without its leading cell.
 4. Colour words stored in cells stay opaque: the grid never learns what a
    font or a GPU glyph is.
-5. The scalar values in a cell come from the PTY, not from AURA, and are never
+5. The scalar values in a cell come from the PTY, not from IZAR, and are never
    interpreted as a command.
 6. Every `unsafe` block carries a `SAFETY` comment, and
    `unsafe_op_in_unsafe_fn` is denied workspace-wide.
@@ -171,4 +171,4 @@ or synchronised.
 - No dynamic linking against the font or GUI stack beyond what the system
   already provides; Vulkan is loaded at runtime.
 - No telemetry, no network access, no external services.
-- No terminal multiplexer, tabs, or splits. AURA is one terminal.
+- No terminal multiplexer, tabs, or splits. IZAR is one terminal.

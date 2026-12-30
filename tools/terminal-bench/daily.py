@@ -46,7 +46,7 @@ def trial(entry, identity, directory, native, nvim, display, x11):
     config, settings = native['config'], native['settings']
     timeout = settings['timeout']
     path = directory / 'events.jsonl'
-    title = 'AURA_NVIM_' + uuid.uuid4().hex
+    title = 'IZAR_NVIM_' + uuid.uuid4().hex
     command = adapters.launch(entry['kind'], identity['binary'], directory, config,
                               [nvim['binary'], '--noplugin', '-n', '-u', str(directory.parent / 'nvim_fixture.lua'),
                                '-i', 'NONE', str(directory.parent / 'fixture.rs')], title,
@@ -56,9 +56,9 @@ def trial(entry, identity, directory, native, nvim, display, x11):
                XDG_CACHE_HOME=str(directory / 'cache'), XDG_STATE_HOME=str(directory / 'state'),
                FONTCONFIG_FILE=str(Path(native['font_config_path'])), LANG='C.UTF-8', LC_ALL='C.UTF-8',
                WINIT_UNIX_BACKEND='x11', WINIT_X11_SCALE_FACTOR=str(config['dpi'] / 96),
-               NVIM_LOG_FILE=str(directory / 'nvim.log'), AURA_BENCH_NVIM_EVENTS=str(path),
-               AURA_BENCH_NVIM_TITLE=title)
-    for name in ['WAYLAND_DISPLAY', 'AURA_PERF', 'AURA_DEBUG_KEYBOARD', 'WEZTERM_UNIX_SOCKET',
+               NVIM_LOG_FILE=str(directory / 'nvim.log'), IZAR_BENCH_NVIM_EVENTS=str(path),
+               IZAR_BENCH_NVIM_TITLE=title)
+    for name in ['WAYLAND_DISPLAY', 'IZAR_PERF', 'IZAR_DEBUG_KEYBOARD', 'WEZTERM_UNIX_SOCKET',
                  'KITTY_LISTEN_ON', 'TERM_PROGRAM', 'TERM_PROGRAM_VERSION', 'WINDOWID']:
         env.pop(name, None)
     result = dict(terminal=entry['id'], status='failed', stage='startup', metrics={}, phases={}, command=command)

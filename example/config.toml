@@ -1,5 +1,5 @@
-# Copy to ~/.config/aura/config.toml. Every section is optional.
-# Validate without X11: aura --config-file PATH --check-config
+# Copy to ~/.config/izar/config.toml. Every section is optional.
+# Validate without X11: izar --config-file PATH --check-config
 # Unknown keys and invalid values are errors; a rejected reload keeps the old config.
 
 [general]
@@ -58,7 +58,7 @@ blink_timeout_ms = 5000          # 0..60000; 0 keeps blinking while idle
 [mouse]
 hide_when_typing = true
 scroll_lines = 3                 # 1..100; wheel scroll when the application is not tracking
-# Shift temporarily gives selection back to Aura in a mouse-aware TUI.
+# Shift temporarily gives selection back to Izar in a mouse-aware TUI.
 
 [scrollback]
 lines = 10000                    # 0 disables history; maximum 1000000

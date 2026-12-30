@@ -82,7 +82,7 @@ end}})
                 log.flush()
                 print((root / "stderr").read_text(errors="replace"), file=sys.stderr)
                 print("Document:", repr(document.read_text()), file=sys.stderr)
-                artifacts = os.environ.get("AURA_ARTIFACTS")
+                artifacts = os.environ.get("IZAR_ARTIFACTS")
                 if artifacts:
                     from x11_daily_use import capture
                     target = Path(artifacts)

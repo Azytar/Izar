@@ -1,5 +1,5 @@
-local events = assert(os.getenv('AURA_BENCH_NVIM_EVENTS'))
-local title = assert(os.getenv('AURA_BENCH_NVIM_TITLE'))
+local events = assert(os.getenv('IZAR_BENCH_NVIM_EVENTS'))
+local title = assert(os.getenv('IZAR_BENCH_NVIM_TITLE'))
 local uv = vim.uv or vim.loop
 vim.o.termguicolors = true
 vim.o.title = true

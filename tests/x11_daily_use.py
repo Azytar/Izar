@@ -28,10 +28,10 @@ def wait_for(predicate, description, timeout=8):
 def window_for(process):
     def find():
         if process.poll() is not None:
-            raise AssertionError(f"aura exited during startup: {process.returncode}")
+            raise AssertionError(f"izar exited during startup: {process.returncode}")
         result = subprocess.run(["xdotool", "search", "--onlyvisible", "--pid", str(process.pid)], capture_output=True)
         return result.stdout.splitlines()[0].decode() if result.returncode == 0 else None
-    window = wait_for(find, "aura did not map a window")
+    window = wait_for(find, "izar did not map a window")
     run("xdotool", "windowfocus", "--sync", window)
     return window
 
@@ -65,7 +65,7 @@ def main():
         return 77
     binary = str(Path(sys.argv[1] if len(sys.argv) > 1 else "target/release/izar").resolve())
     processes = []
-    with tempfile.TemporaryDirectory(prefix="aura-x11-") as directory:
+    with tempfile.TemporaryDirectory(prefix="izar-x11-") as directory:
         root = Path(directory)
         config = root / "izar"
         config.mkdir()
@@ -94,10 +94,10 @@ padding_y = 5
         helper.write_text(f'''#!{sys.executable}
 import os, tty
 tty.setraw(0)
-os.write(1, b"\\x1b[2J\\x1b[H\\x1b[?25l\\x1b[41mi\\x1b[42mi\\x1b[44mi\\x1b[0m\\x1b]0;AURA_READY\\a")
+os.write(1, b"\\x1b[2J\\x1b[H\\x1b[?25l\\x1b[41mi\\x1b[42mi\\x1b[44mi\\x1b[0m\\x1b]0;IZAR_READY\\a")
 received = b""
 stage = 0
-with open(os.environ["AURA_TEST_KEYS"], "wb", buffering=0) as output:
+with open(os.environ["IZAR_TEST_KEYS"], "wb", buffering=0) as output:
     while True:
         data = os.read(0, 4096)
         if not data or b"\\x04" in data: break
@@ -107,17 +107,17 @@ with open(os.environ["AURA_TEST_KEYS"], "wb", buffering=0) as output:
             os.write(1, b"\\r\\n[sudo] password: ")
             stage = 1
         elif stage == 1 and received.endswith(b"test-secret\\r"):
-            os.write(1, b"\\r\\n:: Synchronizing package databases...\\r\\n\\x1b[44mcore 12%\\r\\x1b[2Kcore 100%\\x1b[0m\\x1b]0;AURA_PROGRESS_\\xc3\\x9c\\a")
+            os.write(1, b"\\r\\n:: Synchronizing package databases...\\r\\n\\x1b[44mcore 12%\\r\\x1b[2Kcore 100%\\x1b[0m\\x1b]0;IZAR_PROGRESS_\\xc3\\x9c\\a")
             stage = 2
         elif stage == 2 and received.endswith(b"graphics\\r"):
             patterns = "\\r\\n".join("".join(chr(0x2800 + row * 32 + column) for column in range(32)) for row in range(8))
             image = patterns + "\\r\\n" + "─" * 32 + "\\r\\n" + "█" * 32
-            os.write(1, b"\\x1b[0m\\x1b[2J\\x1b[H" + image.encode() + b"\\x1b]0;AURA_GRAPHICS\\a")
+            os.write(1, b"\\x1b[0m\\x1b[2J\\x1b[H" + image.encode() + b"\\x1b]0;IZAR_GRAPHICS\\a")
             stage = 3
 ''')
         helper.chmod(0o755)
-        environment = dict(os.environ, SHELL=str(helper), XDG_CONFIG_HOME=str(root), AURA_TEST_KEYS=str(keys))
-        log = open(root / "aura.log", "wb")
+        environment = dict(os.environ, SHELL=str(helper), XDG_CONFIG_HOME=str(root), IZAR_TEST_KEYS=str(keys))
+        log = open(root / "izar.log", "wb")
         try:
             run("setxkbmap", "-layout", "us", "-option", "")
             if re.search(rb"Caps Lock:\s+on", run("xset", "q")):
@@ -125,7 +125,7 @@ with open(os.environ["AURA_TEST_KEYS"], "wb", buffering=0) as output:
             app = subprocess.Popen([binary], env=environment, stdout=log, stderr=log)
             processes.append(app)
             window = window_for(app)
-            wait_for(lambda: keys.exists() and run("xdotool", "getwindowname", window).strip() == b"AURA_READY", "test shell not ready")
+            wait_for(lambda: keys.exists() and run("xdotool", "getwindowname", window).strip() == b"IZAR_READY", "test shell not ready")
             run("xdotool", "key", "--delay", "60", "a", "shift+a", "Caps_Lock", "a", "shift+a", "Caps_Lock", "ctrl+Left", "shift+Tab", "F6")
             expected = b"aAAa\x1b[1;5D\x1b[Z\x1b[17~"
             wait_for(lambda: keys.read_bytes() == expected, f"US input mismatch (got {keys.read_bytes()!r})")
@@ -172,13 +172,13 @@ with open(os.environ["AURA_TEST_KEYS"], "wb", buffering=0) as output:
             run("xdotool", "key", "Return")
             expected += b"test-secret\r"
             wait_for(lambda: keys.read_bytes() == expected, "no-echo password input changed")
-            wait_for(lambda: run("xdotool", "getwindowname", window).strip() == "AURA_PROGRESS_Ü".encode(), "UTF-8 progress title was truncated")
+            wait_for(lambda: run("xdotool", "getwindowname", window).strip() == "IZAR_PROGRESS_Ü".encode(), "UTF-8 progress title was truncated")
             assert app.poll() is None
             print("PASS: sudo/pacman protocol fixture, uppercase S, no-echo input, CR progress and UTF-8 OSC")
             run("xdotool", "type", "--delay", "35", "graphics")
             run("xdotool", "key", "Return")
             expected += b"graphics\r"
-            wait_for(lambda: keys.read_bytes() == expected and run("xdotool", "getwindowname", window).strip() == b"AURA_GRAPHICS", "graphics fixture did not render")
+            wait_for(lambda: keys.read_bytes() == expected and run("xdotool", "getwindowname", window).strip() == b"IZAR_GRAPHICS", "graphics fixture did not render")
             time.sleep(0.2)
             graphics = capture(window, root / "graphics.xwd")
             dots = [(0, 0), (0, 1), (0, 2), (1, 0), (1, 1), (1, 2), (0, 3), (1, 3)]
@@ -252,7 +252,7 @@ with open(os.environ["AURA_TEST_KEYS"], "wb", buffering=0) as output:
             print("PASS: Ctrl+C interrupts the foreground job, keeps the shell, and reaps it")
         except Exception:
             log.flush()
-            print((root / "aura.log").read_text(errors="replace"), file=sys.stderr)
+            print((root / "izar.log").read_text(errors="replace"), file=sys.stderr)
             raise
         finally:
             for process in processes:

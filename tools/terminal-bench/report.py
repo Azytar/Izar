@@ -33,7 +33,7 @@ METRICS = {
     "sampled_peak_rss_mib": ("Pico RSS muestreado tras preparar el PTY", "MiB", False),
 }
 COLORS = {
-    "aura": "#3b82f6",
+    "izar": "#3b82f6",
     "alacritty": "#ef4444",
     "kitty": "#f59e0b",
     "wezterm": "#a78bfa",

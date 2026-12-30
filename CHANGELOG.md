@@ -23,9 +23,9 @@ per commit.
 
 ### Performance
 
-- Opt-in GPU timestamp instrumentation (`AURA_GPU_PROFILE=1`) reports
+- Opt-in GPU timestamp instrumentation (`IZAR_GPU_PROFILE=1`) reports
   non-blocking frame, render-pass and atlas-transfer spans through
-  `AURA_PERF`. The query pool honours `timestampValidBits` wraparound, never
+  `IZAR_PERF`. The query pool honours `timestampValidBits` wraparound, never
   waits for results, and is disabled by default.
 - The offscreen renderer gained a damage-target prototype: a scissored clear
   plus partial redraw that is pixel-identical to a full redraw, with a GPU
@@ -75,6 +75,22 @@ per commit.
   separate CPU microbenchmark. See
   [terminal implementation references](docs/TERMINAL_REFERENCES.md) for the
   cross-terminal research and native Wayland integration constraints.
+
+### Changed
+
+- The project was renamed from Aura to Izar. The six crates moved from
+  `aura-*` to `izar-*` (`izar-app`, `izar-config`, `izar-core`, `izar-pty`,
+  `izar-render`, `izar-text`), the desktop entry is now `izar.desktop`, and
+  the benchmark harness terminal kind is `izar`. Runtime environment
+  variables use the `IZAR_*` prefix; the pre-rename `AURA_*` spellings of
+  `IZAR_PERF`, `IZAR_GPU_PROFILE`, `IZAR_DEBUG_KEYBOARD`,
+  `IZAR_PERF_SAMPLES` and `IZAR_DAMAGE` are still honoured. An existing
+  `~/.config/aura/config.toml` continues to be migrated once to
+  `~/.config/izar/config.toml`.
+- The license changed from `GPL-3.0-only` to `GPL-3.0-or-later` (GNU GPL
+  version 3 or any later version), matching the FSF's recommended notice.
+  The license text itself is unchanged: GPL version 3 (29 June 2007) is
+  still the latest version published by the FSF.
 
 ### Added
 

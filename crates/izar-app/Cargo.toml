@@ -1,0 +1,28 @@
+[package]
+name = "izar-app"
+version = "0.1.0"
+description = "IZAR Terminal: a GPU-accelerated terminal emulator for Linux"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "izar"
+path = "src/main.rs"
+
+[dependencies]
+izar-config = { path = "../izar-config" }
+izar-core = { path = "../izar-core" }
+izar-pty = { path = "../izar-pty" }
+izar-render = { path = "../izar-render" }
+izar-text = { path = "../izar-text" }
+ash = "0.38.0"
+as-raw-xcb-connection = "1.0"
+base64 = "0.22.1"
+libc = "0.2"
+toml = "0.9"
+x11rb = { version = "0.14.0", features = ["as-raw-xcb-connection", "allow-unsafe-code", "cursor", "xkb"] }
+xkbcommon = { version = "0.8.0", features = ["x11"], default-features = false }
+
+[lints]
+workspace = true

@@ -3,7 +3,7 @@
 `tools/terminal-bench/bench.py` runs the same synthetic workloads sequentially in
 several Linux/X11 emulators and creates a self-contained HTML dashboard, CSV,
 JSON and standalone SVG charts. It uses Python 3.11+ and the standard library.
-The harness is independent of Aura's internal core/font microbenchmarks.
+The harness is independent of Izar's internal core/font microbenchmarks.
 
 The source, adapters and methodology can be versioned. Run directories, logs,
 measurements and generated reports must remain outside every Git checkout.
@@ -26,12 +26,12 @@ editing or TOML setup is needed:
 ```
 
 The script requires Python 3.11+, Fontconfig (`fc-match`), `xdotool`, X11/XTest
-libraries and Xvfb (unless using an existing session). Install Aura and at least
+libraries and Xvfb (unless using an existing session). Install Izar and at least
 one of Alacritty, Kitty, WezTerm or xterm. It reports missing tools; it does not
 install packages. `--nvim` also
 requires Neovim with the Lua autocmd/highlight APIs (tested with 0.10.4).
 
-Aura is selected from `target/release/izar`, then `PATH`; `--aura PATH` overrides
+Izar is selected from `target/release/izar`, then `PATH`; `--izar PATH` overrides
 this. `--build` explicitly runs `cargo build --release --locked` before timing
 (Rust and `glslc` must already be installed). Binaries are not rebuilt implicitly.
 Other installed emulators and the actual Fontconfig regular face are detected.
@@ -98,12 +98,12 @@ not prove which device an emulator selected; `DISPLAY` does not certify a
 physical GPU. xterm remains a classic Xlib reference. This harness neither
 forces a GPU nor measures GPU execution time, VRAM or physical scanout.
 
-Outputs default to `${XDG_STATE_HOME:-~/.local/state}/aura/benchmarks/<unique-id>/`.
+Outputs default to `${XDG_STATE_HOME:-~/.local/state}/izar/benchmarks/<unique-id>/`.
 `--output` must name a new directory outside every checkout, including symlinks.
 Nothing is overwritten. Bars are printed directly in the terminal; the default
 browser opens the simple HTML/SVG report when a graphical session is available.
 `--no-open` leaves the console bars and files. Each chart uses linear median
-bars from zero on white, Aura blue and references gray, with values and units
+bars from zero on white, Izar blue and references gray, with values and units
 visible. `overview.svg` combines the charts into one exportable image and labels
 the environment/profile; the same style is used for software and GPU sessions.
 Partial bars have an asterisk; missing samples stay missing. p95/p99, ranges
@@ -113,9 +113,9 @@ the same preserved measurements and needs no display or emulator installation.
 
 ### Advanced Python interface
 
-Build Aura first, then review `tools/terminal-bench/example.toml`. Relative
+Build Izar first, then review `tools/terminal-bench/example.toml`. Relative
 executable/font paths resolve against that file, not the current directory.
-Available adapters are Aura, Alacritty, Kitty, WezTerm and xterm. Versions that
+Available adapters are Izar, Alacritty, Kitty, WezTerm and xterm. Versions that
 reject a configuration fail visibly; an adapter's existence is not a claim that
 every version has been validated. Foot requires a Wayland harness and is not
 included in this X11 comparison.
@@ -136,7 +136,7 @@ python3 tools/terminal-bench/bench.py list \
 python3 tools/terminal-bench/bench.py run \
   --config tools/terminal-bench/example.toml \
   --profile quick --xvfb --environment software \
-  --output /path/outside-checkout/terminal-run-001 --baseline aura
+  --output /path/outside-checkout/terminal-run-001 --baseline izar
 ```
 
 Open `terminal-run-001/report/index.html`. Filter by emulator or cell geometry;
@@ -165,7 +165,7 @@ For hardware work, use an otherwise idle **dedicated** X11 desktop:
 python3 tools/terminal-bench/bench.py run \
   --config /path/to/comparison.toml --profile standard \
   --display :1 --environment hardware \
-  --output /path/outside-checkout/terminal-run-002 --baseline aura-main
+  --output /path/outside-checkout/terminal-run-002 --baseline izar-main
 ```
 
 The runner changes focus to its own windows and injects the `a` key through
@@ -273,8 +273,8 @@ Library versions and fallback rendering can still differ across emulators.
   before a sample fails the trial; the producer is stopped and output drained
   before the terminal is closed.
 
-Existing Aura core properties and GPU pixel comparisons remain the appropriate
-checks for Aura's content preservation and rendering correctness. Run them before
+Existing Izar core properties and GPU pixel comparisons remain the appropriate
+checks for Izar's content preservation and rendering correctness. Run them before
 accepting an optimization based on this dashboard.
 
 ## Fair comparisons and statistics
@@ -287,9 +287,9 @@ explicit omissions. Matching font
 names and requested sizes alone does not guarantee equal cell dimensions.
 
 The sample DejaVu/14 px configuration applies an explicit one-pixel horizontal
-spacing adjustment to Alacritty and Kitty to match Aura's observed cell stride.
+spacing adjustment to Alacritty and Kitty to match Izar's observed cell stride.
 It does not alter font size. Recheck the recorded geometry on another version or
-DPI. Aura accepts nonnegative spacing; Alacritty supports signed offsets; Kitty
+DPI. Izar accepts nonnegative spacing; Alacritty supports signed offsets; Kitty
 uses `modify_font`. Nonzero adjustments for other adapters are rejected. xterm
 may belong to a separate geometry cohort. `--geometry-policy grid` explicitly
 allows comparison of equal character grids with different pixel areas; the
@@ -312,7 +312,7 @@ min–max range, **not a confidence interval**. A partial series has a distinct
 status/color and no relative baseline delta. There is no combined performance
 score or automatic noisy timing gate.
 
-To compare Aura builds, add two entries with `kind = "aura"`, distinct IDs and
+To compare Izar builds, add two entries with `kind = "izar"`, distinct IDs and
 absolute paths to independently built binaries. Identical hashes for the same
 kind are rejected to catch accidental reuse of a shared build target. Preserve
 both binaries and their build/source references. An optional `source_ref` per

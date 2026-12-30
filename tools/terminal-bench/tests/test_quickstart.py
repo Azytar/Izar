@@ -23,7 +23,7 @@ from x11 import FocusLostError, X11
 
 class Fixture(unittest.TestCase):
     def setUp(self):
-        temporary = tempfile.TemporaryDirectory(prefix='aura-launcher-test-')
+        temporary = tempfile.TemporaryDirectory(prefix='izar-launcher-test-')
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name)
         self.font = self.root / 'font.ttf'
@@ -31,16 +31,16 @@ class Fixture(unittest.TestCase):
         self.config = dict(font_family='DejaVu Sans Mono', font_file=str(self.font),
                            font_pixels=14, dpi=96, columns=80, rows=24, history=10000,
                            terminal=[dict(id=k, kind=k, binary='/bin/true', required=True)
-                                     for k in ['aura', 'alacritty']])
+                                     for k in ['izar', 'alacritty']])
 
     def manifest(self):
         return dict(schema=1, created_utc='fixture', config=self.config,
                     terminal_identities={k:dict(status='available', version='fixture', sha256=k)
-                                         for k in ['aura', 'alacritty']},
+                                         for k in ['izar', 'alacritty']},
                     settings=dict(repetitions=1), geometry_policy='grid', environment=dict(xvfb=True),
                     status='complete', trials=[dict(terminal=k, status='ok', warmup=False, round=0,
                                                    cell_pixels=[9, 17], metrics=dict(unicode_mib_s=[v]))
-                                               for k, v in [('aura', 10), ('alacritty', 20)]])
+                                               for k, v in [('izar', 10), ('alacritty', 20)]])
 
 
 class Entry(Fixture):
@@ -118,7 +118,7 @@ class Entry(Fixture):
               patch.object(quickstart.shutil, 'which', side_effect=lambda k: '/bin/true' if k == 'kitty' else None)):
             config, omitted = quickstart.discover('/bin/true')
         self.assertEqual(config['font_family'], 'Other Mono')
-        self.assertEqual([e['kind'] for e in config['terminal']], ['aura', 'kitty'])
+        self.assertEqual([e['kind'] for e in config['terminal']], ['izar', 'kitty'])
         self.assertNotIn('cell_spacing', config['terminal'][1])
         self.assertEqual({e['terminal'] for e in omitted}, {'alacritty', 'wezterm', 'xterm'})
 
@@ -136,7 +136,7 @@ class Entry(Fixture):
     def test_preflight_requires_a_real_comparison_and_keeps_required_failures(self):
         available = dict(status='available')
         missing = dict(status='unavailable', error='runtime dependency missing')
-        with patch.object(quickstart.adapters, 'identify_all', return_value=dict(aura=available, alacritty=missing)):
+        with patch.object(quickstart.adapters, 'identify_all', return_value=dict(izar=available, alacritty=missing)):
             with self.assertRaisesRegex(ValueError, 'runtime dependency missing'):
                 quickstart.preflight(self.config)
             self.config['terminal'][1]['required'] = False
@@ -153,7 +153,7 @@ class Entry(Fixture):
     def test_list_is_diagnostic_even_with_fewer_than_two_emulators(self):
         with (patch.object(quickstart, 'discover', return_value=(self.config, [])),
               patch.object(quickstart.shutil, 'which', return_value='/bin/true'),
-              patch.object(quickstart.adapters, 'identify_all', return_value={'aura':dict(status='available', version='fixture')}),
+              patch.object(quickstart.adapters, 'identify_all', return_value={'izar':dict(status='available', version='fixture')}),
               patch.object(quickstart, 'preflight') as preflight,
               contextlib.redirect_stdout(io.StringIO())):
             self.assertEqual(quickstart.main(['--list']), 0)
@@ -225,8 +225,8 @@ class Entry(Fixture):
 
 class Presentation(Fixture):
     def test_light_chart_uses_same_scale_colors_and_marks_partial_data(self):
-        rows = [dict(terminal=k, kind=k, status='partial' if k == 'aura' else 'complete', p50=1)
-                for k in ['aura', 'alacritty']]
+        rows = [dict(terminal=k, kind=k, status='partial' if k == 'izar' else 'complete', p50=1)
+                for k in ['izar', 'alacritty']]
         document = ET.fromstring(simple_report.svg(rows, 'CPU < GPU', 'ms', False))
         rects = list(document.iter('{http://www.w3.org/2000/svg}rect'))
         self.assertEqual([r.attrib['fill'] for r in rects], ['#ffffff', '#4169ff', '#e7e7e7'])
@@ -236,7 +236,7 @@ class Presentation(Fixture):
 
     def test_simple_bars_scale_by_median_not_outliers_and_missing_stays_missing(self):
         rows = [dict(terminal=k, kind=k, status='complete', p50=v, max=10000, min=0)
-                for k, v in [('aura', 10), ('alacritty', 20)]]
+                for k, v in [('izar', 10), ('alacritty', 20)]]
         svg = ET.fromstring(simple_report.svg(rows, 'title', 'ms', False))
         heights = [float(r.attrib['height']) for r in svg.iter('{http://www.w3.org/2000/svg}rect')][1:]
         self.assertEqual(heights, [75, 150])
@@ -258,8 +258,8 @@ class Presentation(Fixture):
         with contextlib.redirect_stdout(io.StringIO()) as printed:
             path = simple_report.render(source, self.root / 'report', application)
         rows = json.loads((path.parent / 'summary.json').read_text())['rows']
-        core = next(r for r in rows if r['terminal'] == 'aura' and r['metric'] == 'unicode_mib_s')
-        editor = next(r for r in rows if r['terminal'] == 'aura' and r['metric'] == 'nvim_edit_continuous_ms')
+        core = next(r for r in rows if r['terminal'] == 'izar' and r['metric'] == 'unicode_mib_s')
+        editor = next(r for r in rows if r['terminal'] == 'izar' and r['metric'] == 'nvim_edit_continuous_ms')
         self.assertEqual((core['p50'], core['n']), (10, 1))
         self.assertEqual((editor['p50'], editor['n']), (5, 2))
         self.assertIn('#', printed.getvalue())
@@ -275,7 +275,7 @@ class Presentation(Fixture):
         native = self.manifest()
         source = self.root / 'native.json'
         source.write_text(json.dumps(native))
-        native['terminal_identities']['aura']['sha256'] = 'other'
+        native['terminal_identities']['izar']['sha256'] = 'other'
         application = self.root / 'daily.json'
         application.write_text(json.dumps(native))
         with self.assertRaisesRegex(ValueError, 'different configurations or binaries'):
@@ -284,7 +284,7 @@ class Presentation(Fixture):
 
     def test_partial_rows_are_visible_in_console(self):
         stream = io.StringIO()
-        simple_report.console([dict(cohort='grid', metric='unicode_mib_s', terminal='aura',
+        simple_report.console([dict(cohort='grid', metric='unicode_mib_s', terminal='izar',
                                     status='partial', p50=1)], report.METRICS, stream)
         self.assertIn('partial', stream.getvalue())
 
@@ -339,7 +339,7 @@ class Session(unittest.TestCase):
                 runner.prepare_geometry(x11,42,channel,dict(columns=80,rows=24),1)
 
     def test_progress_prints_stage_cause_and_log_without_terminal_controls(self):
-        result = dict(terminal='aura',round=0,warmup=True,status='failed',stage='startup',error='bad\x1b[31m config')
+        result = dict(terminal='izar',round=0,warmup=True,status='failed',stage='startup',error='bad\x1b[31m config')
         with contextlib.redirect_stdout(io.StringIO()) as output:
             runner.trial_progress(result, Path('/private/trial'))
         self.assertIn('[startup]: bad', output.getvalue())
@@ -347,7 +347,7 @@ class Session(unittest.TestCase):
         self.assertNotIn('\x1b', output.getvalue())
 
     def test_default_xauthority_path_survives_home_isolation_without_copying_cookies(self):
-        with tempfile.TemporaryDirectory(prefix='aura-authority-') as folder:
+        with tempfile.TemporaryDirectory(prefix='izar-authority-') as folder:
             home = Path(folder)
             (home/'.Xauthority').touch()
             with patch.dict(os.environ, HOME=str(home)):

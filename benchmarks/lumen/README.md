@@ -23,14 +23,14 @@ changed.
 
 ```sh
 # Offscreen GPU autopsy (no validation layers during measurement).
-cargo run -p aura-render --release --example gpu_autopsy
+cargo run -p izar-render --release --example gpu_autopsy
 
 # Live WSI GPU spans.
-AURA_PERF=1 AURA_GPU_PROFILE=1 ./target/release/izar --config-file <config>
+IZAR_PERF=1 IZAR_GPU_PROFILE=1 ./target/release/izar --config-file <config>
 
 # Validation with synchronization validation (not a performance run).
 VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation VK_LAYER_VALIDATE_SYNC=1 \
-  AURA_GPU_PROFILE=1 ./target/release/izar --config-file <config>
+  IZAR_GPU_PROFILE=1 ./target/release/izar --config-file <config>
 ```
 
 ## Results

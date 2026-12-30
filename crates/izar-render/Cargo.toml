@@ -1,0 +1,23 @@
+[package]
+name = "izar-render"
+version = "0.1.0"
+description = "Terminal cell, glyph, and decoration drawing over the IZAR Vulkan backend"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+izar-config = { path = "../izar-config" }
+izar-core = { path = "../izar-core" }
+izar-text = { path = "../izar-text" }
+ash = "0.38.0"
+bytemuck = { version = "1.25.0", features = ["derive"] }
+
+[dev-dependencies]
+izar-config = { path = "../izar-config" }
+
+[lints]
+workspace = true

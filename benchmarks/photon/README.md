@@ -32,7 +32,7 @@ reading the screen:
 /tmp/opencode/izar-lab/flood_bench.sh mailbox
 ```
 
-## Interactive typing (AURA_PERF)
+## Interactive typing (IZAR_PERF)
 
 ```sh
 /tmp/opencode/izar-lab/type_bench.sh fifo
@@ -46,14 +46,14 @@ not confirm on-screen presentation.
 
 ```sh
 VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation \
-VK_LAYER_VALIDATE_SYNC=1 cargo test -p aura-render --locked
+VK_LAYER_VALIDATE_SYNC=1 cargo test -p izar-render --locked
 ```
 
 Validation runs are never mixed with performance runs.
 
 ## Glyph cache
 
-Covered by `cargo test -p aura-text`; the hot-corpus test asserts ≥99% hits
+Covered by `cargo test -p izar-text`; the hot-corpus test asserts ≥99% hits
 and zero redundant rasterizations via `Font::glyph_cache_stats()`.
 
 ## Hardware/software record

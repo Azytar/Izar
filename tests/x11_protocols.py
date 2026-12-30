@@ -26,7 +26,7 @@ class Fixture:
 import os,select,tty,json,sys
 tty.setraw(0)
 with open({str(root / "metadata")!r},"w") as report:
-    json.dump({{"cwd":os.getcwd(),"args":sys.argv[1:],"probe":os.environ.get("AURA_CONFIG_TEST")}},report)
+    json.dump({{"cwd":os.getcwd(),"args":sys.argv[1:],"probe":os.environ.get("IZAR_CONFIG_TEST")}},report)
 fd=os.open({str(fifo)!r},os.O_RDONLY | os.O_NONBLOCK)
 os.write(1,{output!r}+b"\\x1b]0;READY\\a")
 pending=b""
@@ -96,7 +96,7 @@ def main():
         print("SKIP: dedicated X11 unavailable")
         return 77
     binary = str(Path(sys.argv[1] if len(sys.argv) > 1 else "target/release/izar").resolve())
-    with tempfile.TemporaryDirectory(prefix="aura-protocols-") as directory:
+    with tempfile.TemporaryDirectory(prefix="izar-protocols-") as directory:
         fixture = Fixture(Path(directory) / "mouse", binary, b"\x1b[?1003;1004;1006h")
         other = None
         try:
@@ -122,9 +122,9 @@ def main():
             wait_for(cursor_is_hidden, "pointer remained visible while typing")
             run("xdotool", "mousemove", "--window", fixture.window, "61", "60")
             wait_for(lambda: not cursor_is_hidden(), "pointer did not return on motion")
-            other = subprocess.Popen(["xmessage", "-title", "aura-focus-fixture", "focus"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            other = subprocess.Popen(["xmessage", "-title", "izar-focus-fixture", "focus"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             def find_other():
-                result = subprocess.run(["xdotool", "search", "--onlyvisible", "--name", "^aura-focus-fixture$"], capture_output=True)
+                result = subprocess.run(["xdotool", "search", "--onlyvisible", "--name", "^izar-focus-fixture$"], capture_output=True)
                 return result.stdout.splitlines()[0].decode() if result.returncode == 0 else None
             other_window = wait_for(find_other, "focus fixture did not map")
             run("xdotool", "windowfocus", "--sync", other_window)

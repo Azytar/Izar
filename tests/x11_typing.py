@@ -31,7 +31,7 @@ selection="#305070"
 
 def typing_redraws(root, binary):
     history = b'\r\n'.join(f'line{index:03}'.encode() for index in range(60))
-    with patch.dict(os.environ, AURA_PERF='1'):
+    with patch.dict(os.environ, IZAR_PERF='1'):
         fixture = Fixture(root / 'steady', binary, history + b'\x1b[2J\x1b[4;1Habc\x1b[H',
                           config=CONFIG, complete_config=True)
     try:
@@ -117,12 +117,12 @@ def typing_redraws(root, binary):
 def main():
     missing = [name for name in ['xdotool', 'xdpyinfo', 'xwd', 'magick'] if not shutil.which(name)]
     if missing or subprocess.run(['xdpyinfo'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode:
-        if os.environ.get('AURA_REQUIRE_GPU') == '1':
+        if os.environ.get('IZAR_REQUIRE_GPU') == '1':
             raise RuntimeError(f'required dedicated X11 prerequisites unavailable: {missing}')
         print(f'SKIP: dedicated X11 prerequisites unavailable: {missing}')
         return 77
     binary = str(Path(sys.argv[1] if len(sys.argv) > 1 else 'target/release/izar').resolve())
-    with tempfile.TemporaryDirectory(prefix='aura-typing-') as folder:
+    with tempfile.TemporaryDirectory(prefix='izar-typing-') as folder:
         typing_redraws(Path(folder), binary)
     return 0
 

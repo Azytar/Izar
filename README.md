@@ -1,4 +1,4 @@
-# AURA Terminal
+# IZAR Terminal
 
 A GPU-accelerated terminal emulator for Linux. It has its own VT parser, grid,
 scrollback, Unicode handling, font shaping and rasterization, glyph atlas, and
@@ -39,7 +39,7 @@ is covered by `xterm-256color`.
 cargo build --release
 ```
 
-The `aura` binary lands at `target/release/izar`. Shaders are compiled at build
+The `izar` binary lands at `target/release/izar`. Shaders are compiled at build
 time and embedded in the binary; no runtime data files are needed.
 
 ## Run
@@ -84,7 +84,7 @@ regression coverage and limits.
 
 ```sh
 install -Dm755 target/release/izar /usr/local/bin/izar
-install -Dm644 aura.desktop /usr/share/applications/izar.desktop
+install -Dm644 izar.desktop /usr/share/applications/izar.desktop
 ```
 
 ## Key bindings
@@ -94,8 +94,8 @@ install -Dm644 aura.desktop /usr/share/applications/izar.desktop
 - `Ctrl+Shift+C` copy selection, `Ctrl+Shift+V` paste.
 - Large copies to other X11 applications use incremental (`INCR`) clipboard
   transfers; copying more than 64 KiB does not silently preserve an older copy.
-  The configured `security.max_paste_bytes` still limits pastes **into** Aura,
-  independently of how much text Aura can copy **out**.
+  The configured `security.max_paste_bytes` still limits pastes **into** Izar,
+  independently of how much text Izar can copy **out**.
 - `Ctrl+Shift+R` reload configuration; `[keyboard.bindings]` customizes shortcuts.
 - Local mouse selection: click and drag, double click for a word, triple
   click for a line; dragging past an edge scrolls the view. Releasing a
@@ -105,7 +105,7 @@ install -Dm644 aura.desktop /usr/share/applications/izar.desktop
   `Ctrl+Shift+End` bottom.
 
 Mouse-aware applications can request hover motion, focus changes and pixel
-coordinates. Shift gives local selection back to Aura. Enhanced keyboard
+coordinates. Shift gives local selection back to Izar. Enhanced keyboard
 sequences are negotiated by the application; ordinary shell input keeps its
 legacy encoding. The pointer hides while typing and returns on motion;
 `[mouse]` and `[cursor]` customize that behavior and cursor timing.
@@ -115,17 +115,17 @@ its focused shape after window-manager keyboard grabs.
 
 ## Layout
 
-- `crates/aura-core`: VT parser, terminal state, grid, scrollback, Unicode.
-- `crates/aura-pty`: Linux pseudoterminal allocation and child supervision.
-- `crates/aura-text`: font discovery, shaping, rasterization, glyph cache,
+- `crates/izar-core`: VT parser, terminal state, grid, scrollback, Unicode.
+- `crates/izar-pty`: Linux pseudoterminal allocation and child supervision.
+- `crates/izar-text`: font discovery, shaping, rasterization, glyph cache,
   and atlas management.
-- `crates/aura-render`: terminal cell, glyph, and decoration drawing on top
+- `crates/izar-render`: terminal cell, glyph, and decoration drawing on top
   of the Vulkan backend.
-- `crates/aura-config`: TOML configuration discovery, validation, and
+- `crates/izar-config`: TOML configuration discovery, validation, and
   terminal geometry.
-- `crates/aura-app`: window event loop, PTY pump, keyboard and mouse
+- `crates/izar-app`: window event loop, PTY pump, keyboard and mouse
   translation, clipboard.
-- `shaders/`: GLSL 460 sources compiled by `crates/aura-render/build.rs`.
+- `shaders/`: GLSL 460 sources compiled by `crates/izar-render/build.rs`.
 
 ## Testing
 
@@ -152,7 +152,7 @@ no orphaned child. It exits 77 and explains itself when there is no display.
 Its input path is `xdotool type`, which synthesizes characters by rebinding
 scratch keycodes and restoring them afterwards. That restore can deliver
 `MappingNotify` ahead of the synthetic `KeyPress` events, so occasionally the
-character bash receives is not the one intended. AURA's `MappingNotify`
+character bash receives is not the one intended. IZAR's `MappingNotify`
 handling was checked separately against a real layout switch (`setxkbmap`
 `us`<->`de`, five consecutive sends, all correct), and the script re-sends with
 a `Ctrl+C` when a skew is detected.
@@ -199,9 +199,9 @@ median bars in the terminal and opens a simple HTML report:
 ./tools/benchmark.sh --current-session --nvim  # current desktop X11/XWayland
 ```
 
-Use `--build` if Aura needs compiling, `--no-open` on a headless machine, or
+Use `--build` if Izar needs compiling, `--no-open` on a headless machine, or
 `--report /path/to/previous/run` to display saved results without measuring again.
-Results default to `${XDG_STATE_HOME:-~/.local/state}/aura/benchmarks/`, outside
+Results default to `${XDG_STATE_HOME:-~/.local/state}/izar/benchmarks/`, outside
 Git checkouts. Python 3.11+, Xvfb, XTest/X11, Fontconfig, xdotool and at least
 two installed emulators are required; Neovim is optional. Xvfb is unnecessary
 with `--current-session`, which inherits `DISPLAY` and the graphics drivers.
@@ -223,9 +223,9 @@ reports stay outside Git; Xvfb smoke runs do not establish physical GPU latency.
 
 ## Optional diagnostics
 
-Diagnostics are silent by default. `AURA_DEBUG_KEYBOARD=1` enables map, reload
+Diagnostics are silent by default. `IZAR_DEBUG_KEYBOARD=1` enables map, reload
 and key-event traces only in debug builds; release builds omit those traces.
-`AURA_PERF=1` independently enables bounded host timing reports in debug or
+`IZAR_PERF=1` independently enables bounded host timing reports in debug or
 release. Both variables accept only `0` (off) or `1` (on), with invalid values
 rejected before X11 or PTY startup. Keyboard traces may include key identities;
 performance reports include neither keys nor PTY contents.
@@ -237,3 +237,10 @@ samples, `retained` counts stored samples, p50/p95/p99 use nearest rank, and
 `render_calls/s` counts calls, not confirmed presented frames. These are host
 intervals without extra GPU waits; `present_call` returning does not establish
 when the image reached the screen.
+
+## License
+
+Izar is free software: you can redistribute it and/or modify it under the
+terms of the GNU General Public License as published by the Free Software
+Foundation, either version 3 of the License, or (at your option) any later
+version (`GPL-3.0-or-later`). See `LICENSE` for the full text.

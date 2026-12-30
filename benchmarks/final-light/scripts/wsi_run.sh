@@ -1,13 +1,13 @@
 #!/bin/bash
 # Runs the real terminal on the live X display under a given load and keeps the
-# raw AURA_PERF samples. Usage: wsi_run.sh <label> <binary> <load> <seconds>
+# raw IZAR_PERF samples. Usage: wsi_run.sh <label> <binary> <load> <seconds>
 set -u
 label=$1; bin=$2; load=$3; secs=$4
 out=${OUT:-benchmarks/final-light/results}
 mkdir -p "$out"
 log="$out/$label.log"
 : > "$log"
-env AURA_PERF=1 AURA_PERF_SAMPLES=1 AURA_GPU_PROFILE=1 ${EXTRA_ENV:-} "$bin" >> "$log" 2>&1 &
+env IZAR_PERF=1 IZAR_PERF_SAMPLES=1 IZAR_GPU_PROFILE=1 ${EXTRA_ENV:-} "$bin" >> "$log" 2>&1 &
 pid=$!
 sleep 1.5
 ptyfd=$(ls -l /proc/$pid/fd 2>/dev/null | awk '/ptmx/{print $9; exit}')
