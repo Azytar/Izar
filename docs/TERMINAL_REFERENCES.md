@@ -1,43 +1,28 @@
 # Terminal implementation references
 
-Reviewed on 2026-11-06. These are primary source repositories and protocol
-specifications, not third-party performance rankings. Their design choices are
-not evidence that the same optimization will help Izar on a physical GPU.
+These references help interpret protocol behavior and compare implementation
+choices. See [architecture](ARCHITECTURE.md) for what IZAR implements.
 
-## Existing terminals
+## Parsing and rendering
 
-| Project | Primary reference | Useful lesson for Izar |
-| --- | --- | --- |
-| Alacritty | [event.rs](https://github.com/alacritty/alacritty/blob/master/alacritty/src/event.rs) and [window_context.rs](https://github.com/alacritty/alacritty/blob/master/alacritty/src/window_context.rs) | A frame event can bypass normal batching for input responsiveness, while damage/dirty state prevents unnecessary redraw requests. Izar should keep PTY/input service independent from render-call throttling. |
-| xterm | [XTerm Control Sequences](https://www.invisible-island.net/xterm/ctlseqs/ctlseqs.html) | A behavioral reference for escape parsing, OSC/CSI state, and error recovery. It is not a GPU performance blueprint. |
-| Ghostty | [architecture](https://ghostty.org/docs/about) and [GPU features](https://ghostty.org/docs/features) | A shared terminal core behind native macOS (Swift/AppKit) and Linux (GTK) frontends; Metal on macOS and OpenGL on Linux. A reference for **separating host integration from core semantics**. |
-| iTerm2 | [open-source macOS implementation](https://github.com/gnachman/iTerm2) | A substantial macOS-only terminal whose implementation includes a Metal-based renderer. This is independent of Apple's built-in Terminal.app; do not confuse the two projects. |
+| Reference | Relevant behavior |
+| --- | --- |
+| [XTerm control sequences](https://www.invisible-island.net/xterm/ctlseqs/ctlseqs.html) | CSI parameters, OSC strings, mouse tracking and cursor modes |
+| [Alacritty event processing](https://github.com/alacritty/alacritty/blob/master/alacritty/src/event.rs) and [window context](https://github.com/alacritty/alacritty/blob/master/alacritty/src/window_context.rs) | Input processing, redraw scheduling and window state |
+| [Ghostty architecture](https://ghostty.org/docs/about) and [GPU rendering](https://ghostty.org/docs/features) | Separation between terminal state, host integration and rendering |
+| [iTerm2 source](https://github.com/gnachman/iTerm2) | A macOS implementation of terminal rendering and input |
 
-For Izar's current surface renderer, the first optimization is to retain static
-background coverage by dirty row. Cursor blink and selection-only changes must
-not redo work for unchanged cells. A full-scanning implementation remains as a
-reference in the offscreen path and differential tests. See
-[Performance](PERFORMANCE.md) for the CPU microbenchmark and its limits.
+## Display protocols
 
-## Wayland is a distinct host backend
+IZAR currently uses X11. These Wayland protocols describe the corresponding
+responsibilities of a native Wayland frontend. An XWayland session exercises
+the X11 backend.
 
-Native Wayland support should share Izar's parser, grid, shaping and Vulkan
-cell rendering, but implement window/event/clipboard integration separately
-from XCB. The relevant protocol contracts are:
-
-- [xdg-shell](https://wayland.app/protocols/xdg-shell): toplevel surfaces,
-  configure acknowledgements, fullscreen and resize semantics.
-- [Wayland data devices](https://wayland.freedesktop.org/docs/book/Protocol.html):
-  focus-scoped clipboard selection and transfer through data offers/sources,
-  **not** X11 atoms or `INCR`. Preserve the large-copy regression coverage.
-- [presentation-time](https://wayland.app/protocols/presentation-time):
-  per-commit presentation feedback and discarded-frame reporting. Measure this
-  separately from CPU render-call time.
-- [xdg-decoration](https://wayland.app/protocols/xdg-decoration-unstable-v1):
-  negotiate window decoration where supported; keep a compatible fallback.
-
-Before implementation, define a narrow host interface for window lifecycle,
-input, clipboard and frame scheduling. Keep the current X11 backend functioning
-throughout and test Wayland under a real compositor; an XWayland window does
-not validate native Wayland behavior. Do not port X11 clipboard limits or
-selection ownership assumptions directly to the Wayland data device protocol.
+- [xdg-shell](https://wayland.app/protocols/xdg-shell) defines window roles,
+  configure acknowledgements and resizing.
+- [Data devices](https://wayland.freedesktop.org/docs/book/Protocol.html)
+  handle clipboard ownership and transfers through data offers and sources.
+- [Presentation time](https://wayland.app/protocols/presentation-time)
+  reports presentation and discarded frames.
+- [xdg-decoration](https://wayland.app/protocols/xdg-decoration-unstable-v1)
+  negotiates window decorations.

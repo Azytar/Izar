@@ -6,9 +6,13 @@ an editable example, and `izar --config-file PATH --check-config` validates it
 without opening a display or starting a child. `--doctor` also accepts that path.
 
 Every section is optional. Unknown names, wrong types and invalid bounds produce
-an error with the affected key. See `example/config.toml` for accepted settings,
+an error with the affected key. See [the example configuration](../example/config.toml) for accepted settings,
 defaults and bounds. Values are literal; paths beginning with `~/` expand the
 home directory where shell paths and imports accept them.
+
+If no IZAR configuration exists, IZAR attempts to copy a valid legacy
+`aura/config.toml` under the same configuration root. It leaves the original
+in place. Check relative imports after migration.
 
 ## Imports and reload
 
@@ -86,6 +90,26 @@ follows `XCURSOR_PATH` or standard icon directories. Missing/malformed settings
 and images retain a visible fallback. These settings affect the mouse pointer;
 `colors.cursor` and `[cursor]` configure the terminal's text cursor.
 
+## Clipboard and links
+
+Drag to select text, double-click a word or triple-click a line. Releasing the
+selection publishes it to X11 PRIMARY. Use Shift+Insert or the middle button
+to paste it. Ctrl+Shift+C and Ctrl+Shift+V use the CLIPBOARD selection.
+
+Large outgoing copies use incremental X11 transfers. The incoming paste
+limit defaults to 65,536 bytes. IZAR rejects oversized pastes in full.
+OSC 52 writes are enabled by default. Reads are always ignored. To block
+writes as well, use the following settings.
+
+```toml
+[security]
+osc52 = "disabled"
+max_paste_bytes = 65536
+```
+
+Ctrl+click opens OSC 8 links with `xdg-open`. IZAR accepts only `http`,
+`https` and `mailto` and passes the URL as a single argument.
+
 ## Shell and environment
 
 ```toml
@@ -111,8 +135,7 @@ a ceiling, not a promise of presented frames or display latency. The setting
 supports live reload.
 
 `window.present_mode` selects how frames reach the presentation engine:
-`mailbox` (default: the latest frame replaces a queued one, so acquiring a
-swapchain image does not block the event loop), `fifo` (vsynced reference,
+`mailbox` (the default, where a newer frame can replace a queued one), `fifo` (vsynced reference,
 universally supported, throttles rendering to the display) or `immediate`
 (may tear, opt-in only). A mode the surface does not advertise falls back to
 `fifo`; the effective mode is chosen at runtime. The setting supports live
@@ -123,6 +146,22 @@ when the application has disabled echo; application output schedules its own fra
 
 ## Fonts and text
 
+Start with the system monospace family. Override individual styles when
+you need a specific face. This example uses the system family for italic.
+
+```toml
+[font]
+family = "monospace"
+size = 16.0
+
+[font.italic]
+style = "Italic"
+```
+
+IZAR also recognizes Oblique faces for italic text. Fontconfig matches keep
+the face index within a font collection. A missing explicit style file raises
+an error, so a typo cannot silently select another family.
+
 Explicit file paths take precedence and must exist. Family names resolve
 through Fontconfig first (aliases and user rules honoured, loaded lazily at
 runtime), then `$XDG_DATA_HOME/fonts` (default `~/.local/share/fonts`),
@@ -130,6 +169,8 @@ runtime), then `$XDG_DATA_HOME/fonts` (default `~/.local/share/fonts`),
 fallback families use the same discovery, and a codepoint no built-in
 fallback covers is matched through Fontconfig by charset on demand;
 fallback preserves the primary grid metrics.
+
+## Text cursor
 
 `colors.cursor` overrides the block, bar and underline paint. With no override,
 the cursor uses the effective cell foreground. Unfocused windows show a steady

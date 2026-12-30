@@ -1,15 +1,13 @@
-# Reproducible terminal campaign
+# Property tests and fuzzing
 
-This campaign explores bounded state machines and checks concrete rendering
-oracles. It is not a proof of terminal conformance or absence of defects.
-The recorded run started from `3181591` with a clean worktree. No changes
-were committed or published. Evidence lives in
-[`tests/campaign/evidence/2026-10-17`](../tests/campaign/evidence/2026-10-17).
+The test runner exercises the parser, grid, font cache and Vulkan renderer.
+Use the quick profile to reproduce failures, then increase the number of
+cases or replay an individual sequence.
 
 ## Running it
 
 Run from the repository root with Rust, `glslc` and Vulkan 1.3 available.
-The font required by the text and new GPU campaign is
+The font required by the text and GPU tests is
 `/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf`. Native tests also need
 Python 3, X11, `xdotool`, `xdpyinfo`, `xwd`, ImageMagick `magick` and
 `vulkaninfo`. Use a **dedicated** X server: existing keyboard suites change
@@ -129,15 +127,14 @@ replay test loads all tracked `.case` files in sorted order.
 Failures report property, first failing action, seed/settings and save a
 shrunk concrete case. The runner checks that encoding/decoding reproduces
 the failure before reporting it. `proptest-regressions` retains its seeds;
-manual further reductions are kept as concrete cases alongside the original
-shrunk evidence. The two bug replays were run before and after their fixes.
+reduced cases live in [the regression corpus](../tests/campaign/cases).
 The text format is `IZAR-TEXT-1 SIZE_INDEX BOLD ITALIC UTF8_HEX` (indices
 0..2, booleans 0/1); replay via `IZAR_TEXT_REPLAY=path cargo test -p izar-text
 campaign:: --locked -- --nocapture`.
 
 ## Rendering and evaluating the tests
 
-The new CPU braille oracle reads Unicode dot names (assignments unchanged
+The CPU braille oracle reads Unicode dot names (assignments unchanged
 since Unicode 3.0; fixture generated using Python Unicode 14.0) and the
 paper diagram `14/25/36/78`. It checks eight on/off witnesses and connected
 component counts for every pattern in nine configurations: sizes 17/18/23,
@@ -156,156 +153,33 @@ blank frames in both paths from vacuously passing. Frames use the same
 controlled font/driver and compare exactly: no tolerance was increased.
 Failures save expected/actual/diff PPMs.
 
-The initial native harness exposed two harness defects: an invalid conservation
-assumption when zoom discarded occupied rows, and black captures of occluded
-Xvfb windows. The final fixture has spare rows/columns, raises windows before
-capture and checks content. These were not attributed to Izar.
+## Mutation testing
+
+Use a disposable clean checkout and an isolated X11 display. The script
+temporarily modifies source and shader files. Avoid concurrent edits or builds.
 
 ```sh
 python3 tests/campaign/mutations.py target/campaign/mutations
 ```
 
-This temporarily swaps braille dots, retains an invalid wide half, and omits
-dirty-row updates. It requires specific assertion failures (not compiler
-failures), restores exact saved source bytes in `finally` and reruns the
-original tests. Run only with a clean/stable editing session and dedicated
-X11. All three were detected and their restored tests passed. Shader and
-renderer source have no residual mutation diff.
+The script swaps Braille dots, leaves an invalid wide cell and skips dirty-row
+updates in separate runs. Each mutation must trigger the expected assertion.
+The runner restores the original files and repeats the tests.
 
 ## Instrumented fuzzing
 
-The existing separate fuzz workspace was extended; no second fuzz framework
-was introduced. The target compares both screens, observable modes/cursor,
-replies, queues, selection and links, with interleaved resize/viewport/selection
-and a common continuation. Input is capped at 8,192 bytes, grid 16×8 and
-history 32. The first bytes choose dimensions/chunks but remain terminal input,
-so the original corpus is still useful.
+Use a nightly Rust toolchain and `cargo-fuzz`. The separate fuzz workspace
+checks state and replies across different input chunkings, interleaved with
+resizes, viewport changes and selection. Keep new inputs under `target/`.
+Promote reduced failures to regression cases after review.
 
 ```sh
 mkdir -p target/campaign/fuzz-corpus
 cp crates/izar-core/fuzz/corpus/vt_parser/* target/campaign/fuzz-corpus/
-cargo +nightly-2026-10-10 fuzz run --fuzz-dir crates/izar-core/fuzz \
+cargo +nightly fuzz run --fuzz-dir crates/izar-core/fuzz \
   vt_parser target/campaign/fuzz-corpus -- \
   -runs=10000 -max_len=8192 -timeout=5 -seed=1096110657
 cargo fmt --manifest-path crates/izar-core/fuzz/Cargo.toml -- --check
-cargo +nightly-2026-10-10 check \
+cargo +nightly check \
   --manifest-path crates/izar-core/fuzz/Cargo.toml --locked
 ```
-
-The retained log shows libFuzzer coverage counters/PC tables; the binary
-symbol evidence also confirms AddressSanitizer instrumentation. 10,000 expanded-target runs completed in seven seconds;
-this is coverage-guided fuzzing, not a mathematical result. A preceding
-10,000-run pilot used the original target and is identified separately.
-
-## Recorded results (2026-10-17)
-
-Environment: Linux x86_64, Rust 1.96.0, MSRV check with 1.88.0,
-nightly-2026-10-10 and cargo-fuzz 0.12.0. Tools/libraries were restored to
-`/workspace/.izar-env` using the saved environment setup, without system
-configuration changes. Vulkan used **software** llvmpipe, Mesa 25.0.7,
-LLVM 19.1.7, API 1.4.305; no instance validation layers were installed.
-X11 ran on our dedicated Xvfb `:99`. The environment evidence includes font
-inventory, compiler details, driver and primary-font checksum.
-
-The pilot core quick run took about 0.19 s and braille pairs 0.18 s;
-a separate initial triple measurement took 60.92 s. These established the
-budgets above. Final serial core profiles include all six campaign tests:
-
-| Profile | Core seconds | Text seconds | GPU seconds | Native seconds | Total stage seconds | Result |
-| --- | ---: | ---: | ---: | ---: | ---: | --- |
-| quick | 1.12 | 0.42 | 10.22 | 2.62 | 14.51 | complete |
-| extended | 42.05 | 11.04 | 10.22 | 4.35 | 67.83 | complete |
-| exhaustive + triples | 142.53 | 21.51 | 13.28 | 7.27 | 184.86 | complete |
-
-Stage durations include Cargo startup/build/lock waits and Vulkan setup, not
-just property evaluation. Final exhaustive core evaluation: combining 3.67 s,
-ASCII model 55.08 s, state/fragmentation 33.60 s and triples 50.08 s. Native
-profiles compared 2/4/6 sizes respectively. The GPU stage ran all 27 tests in
-`campaign_gpu`, `cell_graphics_gpu` and `offscreen_gpu`, without GPU skips.
-`narrow_glyph_pixels_and_backgrounds_survive_padding_spacing_and_residue`
-passed; no new residue defect was reproduced or attributed to this change.
-
-Two defects were reproduced with saved replays **before** repair:
-
-1. `aa`, resize 12×6 → 1×6, combining acute: `last_printed` retained the old
-   column, losing the mark. Resize now remaps the grapheme anchor using the
-   reflowed insertion cursor, respecting wide continuations and fixed alternate
-   coordinates. A permanent unit test and metamorphic property pass afterward.
-2. OSC 8 link + insert mode + `界A` in 3×1: shifting cleared the link on the
-   valid wide spacer because its scalar is zero. Cleanup now distinguishes
-   structural spacers from empty cells. The permanent unit test and sidecar
-   invariants pass afterward.
-
-The original proptest local reductions and further reduced concrete replays
-are retained; “minimal” filenames mean the reduction reached by this budget,
-not a proof of global minimality.
-
-The exact ordered AGENTS.md commands all exited 0:
-
-```sh
-cargo fmt --all -- --check
-cargo check --workspace --all-targets --all-features --locked
-cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
-cargo test --workspace --all-targets --all-features --locked -- --nocapture
-cargo build --release --locked
-```
-
-The full test command reports four optional FiraCode Nerd Font tests as
-successful Rust test functions after printing `skipping`; their assertions
-were **omitted**, not validated. All other available font/GPU assertions ran.
-The separate fuzz workspace format/check and the final Rust 1.88 workspace
-check also passed. A preliminary Clippy check caught an OR-pattern style
-warning in the new model, corrected to a range without suppression; the
-separate fuzz target needed formatting. Neither was a product failure.
-
-The final instrumented fuzz run included all 16 curated seeds and completed
-10,000 runs in six seconds, no assertion/sanitizer failure, libFuzzer feedback `cov=2621` / `ft=8046`, 736 corpus entries, peak reported RSS 457 MiB.
-The short run only grew its length frontier to 171 bytes despite the 8,192-byte
-input cap; directed long-input tests supply complementary limit coverage.
-The earlier expanded-target seven-second run and original-target pilot logs
-are retained separately. These coverage numbers describe libFuzzer feedback,
-not a project coverage percentage.
-
-Executed sequentially on `:99`, all exited 0 without internal skips:
-
-```sh
-./tests/e2e_shell_smoke.sh target/release/izar
-python3 tests/x11_daily_use.py target/release/izar
-python3 tests/x11_input_regressions.py target/release/izar
-python3 tests/x11_shell_workflows.py target/release/izar
-python3 tests/x11_resize.py target/release/izar
-```
-
-These exercise real PTY/shell round trips, Bash editing and synthetic no-echo
-input, clear/reset framebuffers, vi save/resize, less paging/search/resize,
-htop setup/resize/zoom, Compose/modifiers/repeats, mouse tracking transitions,
-selection, swapchain graphics, resize bursts and child cleanup. The workspace
-also ran its real PTY integration test. No account credential was entered.
-
-Three deliberate mutations produced assertion failures (101, 101, 1), and
-the corresponding restored tests exited 0. Their result file includes exact
-source checksums; all three still match after restoration. There is no shader
-or production-renderer diff. Additional harness checks confirmed local
-Vulkan absence yields `COMPLETE_WITH_OMISSIONS`, required absence fails,
-XorShift/seed-zero/budget overrides work, a one-second deadline yields
-`INCOMPLETE` (124), and oversized core/text replay reads are bounded before
-decoding and rejected. Temporary nonexistent-font paths also verified local
-omissions and required errors in both text and GPU tests, followed by exact
-restoration and successful reruns. Those intentional negatives are not product failures or
-completed random campaigns.
-
-Remaining limits: physical GPUs and other drivers/desktops, validation-layer
-runs, FiraCode, full Unicode/bidi conformance and longer fuzz/multi-hour
-sessions. `tmux` is absent; `axiom` has no account here; no SSH test server or
-credentials were provisioned. Those interactive cases remain unvalidated,
-not terminal defects. No formal verification was performed. Deterministic
-examples, generated properties, finite enumeration and integration evidence
-are distinguished above; none guarantees infallibility.
-
-The evidence directory has an index and SHA-256 list. Logs retain the paths
-and source line numbers used at execution time. Harmless later formatting
-of the fuzz target, bounded replay reads and prerequisite/deadline handling explain
-source hashes that differ between profile snapshots; terminal fixes and GPU
-assertions did not change during the three final profiles. Raw early harness
-captures remain outside the checkout; the curated evidence includes only
-failures with meaningful oracles and the final successful logs.

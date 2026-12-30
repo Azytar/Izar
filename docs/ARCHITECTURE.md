@@ -1,39 +1,30 @@
 # Architecture
 
-IZAR is a workspace of small crates with one strict rule: a crate may only
-depend on a crate below it in this diagram, and nothing depends on the window
-system except the top two.
+IZAR runs one terminal per X11 window. A single application thread reads
+the child's PTY, processes terminal input and schedules Vulkan frames.
 
-```
-                  ┌──────────────┐
-                  │  izar-app    │  window, event loop, clipboard, PTY pump
-                  └───┬───┬───┬──┘
-                      │   │   │
-        ┌─────────────┘   │   └──────────────┐
-        │                 │                  │
-┌───────▼───────┐ ┌───────▼────────┐ ┌───────▼────────┐
-│ izar-platform │ │  izar-render   │ │  izar-config   │
-│ (X11 today)   │ │ cells+glyphs   │ │ TOML + geometry│
-└───┬───────────┘ └───┬────────────┘ └───────┬────────┘
-    │                 │                      │
-    │         ┌───────▼────────┐             │
-    │         │   izar-text    │◄────────────┘
-    │         │ shaping/raster │
-    │         └───────┬────────┘
-    │                 │
-┌───▼─────────────────▼──┐
-│       izar-core        │  parser, grid, terminal state. No OS, no GPU, no I/O.
-└───────────┬───────────┘
-            │ (probe)
-        ┌───▼────┐
-        │izar-pty│  openpty, setsid, TIOCSCTTY, TIOCSWINSZ
-        └────────┘
+## Workspace dependencies
+
+Each arrow points to a direct dependency in the crate's `[dependencies]`
+table. Test and benchmark dependencies are excluded.
+
+```mermaid
+flowchart TD
+    app[izar-app] --> pty[izar-pty]
+    app --> core[izar-core]
+    app --> render[izar-render]
+    app --> config[izar-config]
+    app --> text[izar-text]
+    render --> core
+    render --> config
+    render --> text
+    config --> text
 ```
 
-`izar-core` never calls `libc`, never touches the filesystem, and never knows
-a font or a GPU exists. That is what makes the parser, grid, scrollback, and
-reflow testable without a display, and it is why `izar-pty` exists as a
-separate crate: every pseudoterminal syscall lives in one auditable place.
+The application connects the PTY to the parser. The parser can therefore
+run in a unit test without opening a file, allocating a PTY or creating a
+Vulkan device. Run `cargo tree --workspace --edges normal --depth 1` to
+inspect the dependencies, including external libraries.
 
 ## Crates
 
@@ -93,18 +84,18 @@ for shaping and `swash` for rasterization.
 Terminal drawing on top of Vulkan. It owns no window-system types beyond a raw
 connection used to create a surface.
 
-- Backgrounds, glyphs, and decorations are three separate passes: one
-  fullscreen triangle for backgrounds, one instanced quad per cell for glyphs.
-  One draw call per kind, not one per character.
+- Dense backgrounds use a fullscreen triangle. Sparse backgrounds use
+  instanced quads. The text pass renders glyphs and cell graphics. See
+  [row invalidation and redraws](PERFORMANCE.md#redrawing-changed-rows).
 - Cell state reaches the GPU as an SSBO of `GpuCell`; glyph rectangles are a
   second SSBO. Push constants carry the grid geometry.
-- Vulkan 1.3 dynamic rendering and synchronization2 are requested explicitly;
-  there is no compatibility path pretending they are optional.
+- The device must support Vulkan 1.3, dynamic rendering, synchronization2
+  and shader demotion to a helper invocation.
 - Frames are bounded at two in flight, each with its own command pool, fence,
   and mapped buffers.
-- The offscreen renderer is the same code path without a surface, rendering
-  into an image and reading it back. The GPU tests go through it, which is why
-  they can assert on actual pixel values.
+- The offscreen renderer shares the shaders and renders to a readable image.
+  [GPU tests](../crates/izar-render/tests) inspect the resulting pixels.
+  Surface recovery and presentation require a separate X11 test.
 
 ### `izar-config`
 
@@ -114,8 +105,7 @@ TOML discovery, validation, and geometry.
   the window, loads with everything else at its defaults. A missing file yields
   the defaults, with no warning, because IZAR is fully usable with no file.
 - `FontGeometry` is the single source of truth for window pixels, grid size,
-  PTY winsize, and renderer size. Two independent calculations of "how big is a
-  cell" is the bug this type exists to prevent.
+  PTY winsize, and renderer size. This keeps the grid and PTY in sync during zoom.
 - `Palette` is data only. It does not know about Vulkan, so the renderer keeps
   full control of its own texture encoding.
 
@@ -133,7 +123,7 @@ The application registers the following sources with one epoll instance.
 | 1 | X11 event connection | Key, button, motion, configure, expose, selection and client events |
 | 2 | PTY master | Drain a bounded batch of output and flush pending input |
 | 3 | Cursor timer | Change the blink phase while the cursor can animate |
-| 4 | Termination signal | Stop the event loop |
+| 4 | Signal descriptor | Reap an exited child on SIGCHLD or stop on SIGINT, SIGTERM or SIGHUP |
 | 5 | Selection timer | Continue scrolling during a drag |
 | 6 or 7 | Polling timer or inotify | Check configuration and pointer settings |
 
@@ -180,11 +170,3 @@ driver may manage its own threads.
    shader stage that uses it and mirrored by a `size_of`/`offset_of` test in
    Rust. Layout drift between stages has already caused one bug; do not let
    it happen again.
-
-## What is not here
-
-- No worker threads, and no async runtime.
-- No dynamic linking against the font or GUI stack beyond what the system
-  already provides; Vulkan is loaded at runtime.
-- No telemetry, no network access, no external services.
-- No terminal multiplexer, tabs, or splits. IZAR is one terminal.

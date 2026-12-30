@@ -1,3 +1,10 @@
 /target
 target/
 **/target/
+
+# Local measurements and generated evidence
+/reports/
+/benchmarks/*/results/
+/benchmarks/*/manifests/
+/tests/*/evidence/
+__pycache__/
