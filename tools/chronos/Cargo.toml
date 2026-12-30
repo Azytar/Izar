@@ -1,0 +1,11 @@
+[package]
+name = "chronos"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+publish = false
+
+# Experimental measurement tool: deliberately outside the product workspace.
+[workspace]
+
+[dependencies]
