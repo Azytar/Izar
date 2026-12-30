@@ -1849,8 +1849,15 @@ mod tests {
     }
 
     #[test]
-    fn plain_text_han_ranges_have_independent_double_width_scalars() {
-        for range in [0x3400..=0x4dbf, 0x4e00..=0x9fff, 0xf900..=0xfaff] {
+    fn plain_text_cjk_ranges_have_independent_double_width_scalars() {
+        for range in [
+            0x3041..=0x3096,
+            0x30a1..=0x30fa,
+            0x3400..=0x4dbf,
+            0x4e00..=0x9fff,
+            0xac00..=0xd7a3,
+            0xf900..=0xfaff,
+        ] {
             for value in range {
                 let ch = char::from_u32(value).unwrap();
                 assert_eq!(crate::grid::plain_text_width(ch), Some(2));
@@ -1882,6 +1889,8 @@ mod tests {
             "界abc漢字\r\x1b[4h漢abcdefghijklmnop\x1b[4l字abcdefghijklmnop\x1b(0界lqk漢abcdefghijklmnop\x1b(B字abcdefghijklmnop",
             "\x1b[?1049h界abcdefghijklmnop漢字\x1b[?1049l界abcdefghijklmnop漢字\r\n界abcdefghijklmnop漢字",
             "界ab界e\u{301}ab界e\u{301}\u{308}ab界e\u{301}\x1b[3b\x1b[6n\r\nab界e\u{301}ab界e\u{301}",
+            "漢字かなカナ한글か\u{3099}ハ\u{309a}ガ\u{1100}\u{1161}한\u{11a8}e\u{301}あいア",
+            "가각힣a\u{301}한글abc\u{301}カナ\x1b[3b\x1b[6n",
             // Marks at and beyond the short probe boundary retain scalar fallback.
             "界aaae\u{301}ab界e\u{301}",
             "界aaaae\u{301}ab界e\u{301}",

@@ -98,7 +98,14 @@ pub struct Cursor {
 pub(crate) fn plain_text_width(ch: char) -> Option<usize> {
     match ch as u32 {
         0x20..=0x7e => Some(1),
-        0x3400..=0x4dbf | 0x4e00..=0x9fff | 0xf900..=0xfaff => Some(2),
+        // Kana letters (excluding combining voicing marks), Han and
+        // precomposed Hangul syllables. Jamo still use cluster segmentation.
+        0x3041..=0x3096
+        | 0x30a1..=0x30fa
+        | 0x3400..=0x4dbf
+        | 0x4e00..=0x9fff
+        | 0xac00..=0xd7a3
+        | 0xf900..=0xfaff => Some(2),
         _ => None,
     }
 }
@@ -699,12 +706,9 @@ impl Grid {
             }
         } else {
             let base = char::from_u32(target.cells[column].content).expect("ASCII base");
-            let mut text = String::with_capacity(base.len_utf8() + ch.len_utf8());
-            text.push(base);
+            let mut text = Grapheme::from_str(base.encode_utf8(&mut [0; 4]));
             text.push(ch);
-            target
-                .graphemes
-                .set(column, Some(Grapheme::from_str(&text)));
+            target.graphemes.set(column, Some(text));
             target.dirty = true;
         }
     }
@@ -910,7 +914,7 @@ impl Grid {
         target.dirty = true;
     }
 
-    /// Writes printable ASCII and Han ideographs without crossing a row edge.
+    /// Writes printable ASCII and double-width CJK text without crossing a row edge.
     /// Other scalars and a wide character that cannot fit remain unconsumed.
     pub(crate) fn write_plain_text(
         &mut self,
@@ -989,12 +993,14 @@ impl Grid {
         debug_assert!(row < self.height && start < self.width);
         let mut end = start;
         let mut written: Option<TextWrite> = None;
+        let mut grapheme_end = 0;
         for (offset, ch) in text.char_indices() {
             let Some(width) = plain_text_width(ch) else {
                 if ('\u{300}'..='\u{36f}').contains(&ch)
                     && let Some(previous) = written.as_mut()
                     && previous.last_char.is_ascii()
                 {
+                    grapheme_end = end;
                     previous.bytes = offset + ch.len_utf8();
                     previous.last_char = ch;
                     continue;
@@ -1016,6 +1022,11 @@ impl Grid {
         let target = self.row_mut(row).expect("validated row");
         target.clear_wide_edges(start, end);
         target.graphemes.clear_range(start..end);
+        // The scan already located the last accented base. Allocate the
+        // metadata prefix once instead of growing it for each successive mark.
+        if grapheme_end > target.graphemes.0.len() {
+            target.graphemes.0.resize_with(grapheme_end, || None);
+        }
         target.hyperlinks.fill_range(start..end, link);
         target.underline_colors.fill_range(start..end, underline);
         let mut column = start;
@@ -1029,11 +1040,9 @@ impl Grid {
                 if ('\u{300}'..='\u{36f}').contains(&ch) {
                     // The validated prefix only includes a mark directly
                     // after a one-byte ASCII base written in this batch.
+                    // U+0300..U+036F always occupies two UTF-8 bytes.
                     let end = written.bytes - chars.as_str().len();
-                    target.graphemes.set(
-                        column - 1,
-                        Some(Grapheme::from_str(&text[end - ch.len_utf8() - 1..end])),
-                    );
+                    target.graphemes.0[column - 1] = Some(Grapheme::from_str(&text[end - 3..end]));
                     continue;
                 }
                 leading.flags |= CellFlags::WIDE_LEADING.bits();
