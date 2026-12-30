@@ -132,6 +132,9 @@ struct Buffer {
     memory: vk::DeviceMemory,
     mapped: *mut u8,
     size: vk::DeviceSize,
+    /// Whether the selected memory type is host-coherent. Non-coherent
+    /// buffers must be invalidated/flushed around host access.
+    coherent: bool,
 }
 
 /// Expands a dirty glyph range to include `[start, end)` without dropping
@@ -1128,11 +1131,19 @@ impl OffscreenRenderer {
                 self.color_uploaded = true;
             }
         }
-        let readback = create_buffer(
+        // Readback is CPU-read once per frame: prefer host-cached memory
+        // since uncached reads can be expensive on RADV,
+        // then coherent, then any host-visible type (invalidated below).
+        let readback = create_buffer_preferred(
             &self.instance,
             &self.device,
             self.physical,
-            vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT,
+            vk::MemoryPropertyFlags::HOST_VISIBLE,
+            &[
+                vk::MemoryPropertyFlags::HOST_CACHED | vk::MemoryPropertyFlags::HOST_COHERENT,
+                vk::MemoryPropertyFlags::HOST_CACHED,
+                vk::MemoryPropertyFlags::HOST_COHERENT,
+            ],
             u64::from(self.extent.width) * u64::from(self.extent.height) * 4,
             vk::BufferUsageFlags::TRANSFER_DST,
         )?;
@@ -1231,6 +1242,18 @@ impl OffscreenRenderer {
             self.gpu_profile = profile;
         }
         let byte_count = (self.extent.width * self.extent.height * 4) as usize;
+        if !readback.coherent {
+            // The fence retired the copy. Invalidate the entire dedicated mapping
+            // so even a partial final atom ends at the allocation boundary.
+            let range = vk::MappedMemoryRange::default()
+                .memory(readback.memory)
+                .offset(0)
+                .size(vk::WHOLE_SIZE);
+            if let Err(error) = unsafe { self.device.invalidate_mapped_memory_ranges(&[range]) } {
+                destroy_buffer(&self.device, &readback);
+                return Err(format!("invalidate readback: {error:?}"));
+            }
+        }
         let pixels = unsafe { std::slice::from_raw_parts(readback.mapped, byte_count) }.to_vec();
         destroy_buffer(&self.device, &readback);
         self.target_valid = true;
@@ -3328,6 +3351,22 @@ fn create_buffer(
     size: u64,
     usage: vk::BufferUsageFlags,
 ) -> Result<Buffer, String> {
+    create_buffer_preferred(instance, device, physical, memory_flags, &[], size, usage)
+}
+
+/// Creates a mapped buffer, preferring memory types that also carry any of
+/// `preferred` flag sets (tried in order) before falling back to types that
+/// satisfy only `memory_flags`. The returned `Buffer::coherent` records
+/// whether host access needs explicit invalidation.
+fn create_buffer_preferred(
+    instance: &Instance,
+    device: &Device,
+    physical: vk::PhysicalDevice,
+    memory_flags: vk::MemoryPropertyFlags,
+    preferred: &[vk::MemoryPropertyFlags],
+    size: u64,
+    usage: vk::BufferUsageFlags,
+) -> Result<Buffer, String> {
     let info = vk::BufferCreateInfo::default()
         .size(size)
         .usage(usage)
@@ -3335,11 +3374,12 @@ fn create_buffer(
     let handle =
         unsafe { device.create_buffer(&info, None) }.map_err(vk_error("create Vulkan buffer"))?;
     let requirements = unsafe { device.get_buffer_memory_requirements(handle) };
-    let index = match memory_type(
+    let (index, type_flags) = match memory_type_preferred(
         instance,
         physical,
         requirements.memory_type_bits,
         memory_flags,
+        preferred,
     ) {
         Ok(index) => index,
         Err(error) => {
@@ -3364,7 +3404,9 @@ fn create_buffer(
         }
         return Err(format!("bind Vulkan buffer memory: {error:?}"));
     }
-    let mapped = match unsafe { device.map_memory(memory, 0, size, vk::MemoryMapFlags::empty()) } {
+    // Map the padding too. Buffer::size still limits access to the logical bytes.
+    let len = requirements.size;
+    let mapped = match unsafe { device.map_memory(memory, 0, len, vk::MemoryMapFlags::empty()) } {
         Ok(mapped) => mapped.cast(),
         Err(error) => {
             unsafe {
@@ -3374,11 +3416,13 @@ fn create_buffer(
             return Err(format!("map Vulkan buffer memory: {error:?}"));
         }
     };
+    let coherent = type_flags.contains(vk::MemoryPropertyFlags::HOST_COHERENT);
     Ok(Buffer {
         handle,
         memory,
         mapped,
         size,
+        coherent,
     })
 }
 
@@ -3398,6 +3442,47 @@ fn memory_type(
         })
         .ok_or_else(|| format!("no Vulkan memory type supports {flags:?}"))
 }
+
+/// Pure memory-type selection over synthetic flag tables: tries each
+/// `preferred` flag set (in order) on top of `required`, then `required`
+/// alone. Returns the first type index allowed by `bits` whose flags are a
+/// superset of the attempted combination, or `None`.
+fn select_memory_type(
+    types: &[vk::MemoryPropertyFlags],
+    bits: u32,
+    required: vk::MemoryPropertyFlags,
+    preferred: &[vk::MemoryPropertyFlags],
+) -> Option<u32> {
+    for &tier in preferred
+        .iter()
+        .chain(std::iter::once(&vk::MemoryPropertyFlags::empty()))
+    {
+        let want = required | tier;
+        for (index, flags) in types.iter().enumerate() {
+            if bits & (1u32 << index) != 0 && flags.contains(want) {
+                return Some(index as u32);
+            }
+        }
+    }
+    None
+}
+
+fn memory_type_preferred(
+    instance: &Instance,
+    physical: vk::PhysicalDevice,
+    bits: u32,
+    required: vk::MemoryPropertyFlags,
+    preferred: &[vk::MemoryPropertyFlags],
+) -> Result<(u32, vk::MemoryPropertyFlags), String> {
+    // SAFETY: instance is live and owns `physical`.
+    let properties = unsafe { instance.get_physical_device_memory_properties(physical) };
+    let flags = properties.memory_types.map(|t| t.property_flags);
+    let types = &flags[..properties.memory_type_count as usize];
+    select_memory_type(types, bits, required, preferred)
+        .map(|index| (index, types[index as usize]))
+        .ok_or_else(|| format!("no Vulkan memory type supports {required:?}"))
+}
+
 fn destroy_buffer(device: &Device, buffer: &Buffer) {
     unsafe {
         device.unmap_memory(buffer.memory);
@@ -4133,6 +4218,72 @@ mod tests {
             0x0000ff
         );
         assert_eq!(color(&Palette::DARK, DEFAULT_COLOR, false), 0x211916);
+    }
+
+    #[test]
+    fn memory_selection_prefers_cached_tiers_and_respects_bits() {
+        use vk::MemoryPropertyFlags as F;
+        // Synthetic RADV-like table: 0 = visible+coherent (uncached),
+        // 1 = device-local+visible+coherent (uncached),
+        // 2 = visible+coherent+cached, 3 = visible+cached (non-coherent).
+        let types = [
+            F::HOST_VISIBLE | F::HOST_COHERENT,
+            F::DEVICE_LOCAL | F::HOST_VISIBLE | F::HOST_COHERENT,
+            F::HOST_VISIBLE | F::HOST_COHERENT | F::HOST_CACHED,
+            F::HOST_VISIBLE | F::HOST_CACHED,
+            F::HOST_VISIBLE,
+        ];
+        let readback_prefs = [
+            F::HOST_CACHED | F::HOST_COHERENT,
+            F::HOST_CACHED,
+            F::HOST_COHERENT,
+        ];
+        // Cached+coherent wins over earlier uncached types.
+        assert_eq!(
+            select_memory_type(&types, 0b1111, F::HOST_VISIBLE, &readback_prefs),
+            Some(2)
+        );
+        // Without the cached-coherent type, cached non-coherent beats
+        // uncached coherent (tier order).
+        assert_eq!(
+            select_memory_type(&types, 0b1011, F::HOST_VISIBLE, &readback_prefs),
+            Some(3)
+        );
+        // No cached type available: fall back to coherent.
+        assert_eq!(
+            select_memory_type(&types, 0b0011, F::HOST_VISIBLE, &readback_prefs),
+            Some(0)
+        );
+        // Visible-only fallback when nothing coherent/cached is allowed.
+        assert_eq!(
+            select_memory_type(&types, 0b1_0000, F::HOST_VISIBLE, &readback_prefs),
+            Some(4)
+        );
+        // Required flags unsatisfiable under the bitmask: None.
+        assert_eq!(
+            select_memory_type(
+                &types,
+                0b0100,
+                F::DEVICE_LOCAL | F::HOST_CACHED,
+                &[F::HOST_COHERENT]
+            ),
+            None
+        );
+        // Bits exclude the preferred type: next tier wins.
+        assert_eq!(
+            select_memory_type(
+                &types,
+                0b1010,
+                F::HOST_VISIBLE,
+                &[F::HOST_CACHED | F::HOST_COHERENT]
+            ),
+            Some(1)
+        );
+        // Empty preference list preserves first-match behaviour.
+        assert_eq!(
+            select_memory_type(&types, 0b1111, F::HOST_VISIBLE | F::HOST_COHERENT, &[]),
+            Some(0)
+        );
     }
 
     #[test]
