@@ -1026,8 +1026,11 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
                     if next.window.max_fps != config.window.max_fps {
                         frame_pacer.set_max_fps(next.window.max_fps);
                     }
-                    if next.window.present_mode != config.window.present_mode {
-                        renderer.set_present_mode(render_present_mode(next.window.present_mode));
+                    if next.window.present_mode != config.window.present_mode
+                        && let Err(error) =
+                            renderer.set_present_mode(render_present_mode(next.window.present_mode))
+                    {
+                        eprintln!("izar: present mode reload failed: {error}");
                     }
                     if next.font.size != config.font.size {
                         font_sizes = RuntimeFontSize::new(next.font.size);

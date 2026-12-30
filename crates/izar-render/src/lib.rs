@@ -1938,9 +1938,17 @@ impl Renderer {
         Ok(true)
     }
 
-    /// Changes the requested present mode; the next swapchain recreation applies it.
-    pub const fn set_present_mode(&mut self, mode: PresentMode) {
+    /// Changes the requested present mode and recreates the swapchain now,
+    /// so a configuration reload applies it immediately instead of waiting
+    /// for an unrelated resize or surface loss. Returns whether the
+    /// swapchain was rebuilt (false for a zero-area surface, which the next
+    /// geometry event rebuilds with the new mode).
+    pub fn set_present_mode(&mut self, mode: PresentMode) -> Result<bool, String> {
+        if self.present_mode == mode {
+            return Ok(false);
+        }
         self.present_mode = mode;
+        self.recreate_swapchain(self.extent.width, self.extent.height, true)
     }
 
     fn prepare_grid(
