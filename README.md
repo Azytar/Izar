@@ -31,7 +31,7 @@ size when you zoom, and the running program receives the new row and column coun
 - **Terminal applications.** True color, alternate screens, mouse reporting,
   bracketed paste and OSC 8 links work with `TERM=xterm-256color`.
 
-**0.2.0 is in development.** Coming from Aura? See the [upgrade notes](CHANGELOG.md#upgrading).
+**IZAR 0.2.0** · Coming from Aura? See the [upgrade notes](CHANGELOG.md#upgrading).
 
 ## Requirements
 

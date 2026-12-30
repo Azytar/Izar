@@ -3,7 +3,7 @@
 IZAR follows [Semantic Versioning](https://semver.org/). The public Rust API
 may change before 1.0. The 0.1.x line is reserved for compatible bug fixes.
 
-## [0.2.0] - Unreleased
+## [0.2.0] - 2026-12-30
 
 ### Upgrading
 
@@ -43,6 +43,8 @@ may change before 1.0. The 0.1.x line is reserved for compatible bug fixes.
   with a contrast ratio of 7.42:1 against the default background. Existing
   color overrides and the light theme are unchanged.
 - Font zoom preserves the window size and updates both the grid and PTY.
+- Offscreen rendering prefers cached host memory for faster readback and
+  invalidates non-coherent mappings before reading the pixels.
 - The renderer reuses unchanged rows, tracks damage per swapchain image
   and avoids idle cursor redraws. Changing the presentation mode takes
   effect on reload.
