@@ -358,7 +358,7 @@ struct GpuTimestamps {
     valid_mask: u64,
     /// Nanoseconds per tick (`timestampPeriod`).
     period_ns: f64,
-    results: [GpuFrameTimings; FRAMES],
+    transfers: [Option<f64>; FRAMES],
     /// A slot is readable only after a submission wrote it. Interior
     /// mutability keeps the recording path borrowing the pool immutably.
     submitted: [std::cell::Cell<bool>; FRAMES],
@@ -398,7 +398,7 @@ impl GpuTimestamps {
                 (1u64 << valid_bits) - 1
             },
             period_ns: f64::from(properties.limits.timestamp_period),
-            results: [GpuFrameTimings::default(); FRAMES],
+            transfers: [None; FRAMES],
             submitted: [const { std::cell::Cell::new(false) }; FRAMES],
         }))
     }
@@ -490,17 +490,21 @@ impl GpuTimestamps {
         device: &Device,
         frame: usize,
     ) -> Result<Option<GpuFrameTimings>, String> {
+        // A present with no draw does not write timestamps. Never read
+        // uninitialized queries or report a previous draw a second time.
+        if !self.submitted[frame].get() {
+            return Ok(None);
+        }
         let base = frame as u32 * TIMESTAMPS_PER_FRAME;
         let Some([begin, render_begin, render_end, end]) = self.read(device, base)? else {
             return Ok(None);
         };
-        let timings = GpuFrameTimings {
+        self.submitted[frame].set(false);
+        Ok(Some(GpuFrameTimings {
             frame: Some(self.span(begin, end)),
             render: Some(self.span(render_begin, render_end)),
-            transfer: self.results[frame].transfer,
-        };
-        self.results[frame] = timings;
-        Ok(Some(timings))
+            transfer: self.transfers[frame].take(),
+        }))
     }
 
     /// Collects the transfer pair after the upload fence signaled.
@@ -514,7 +518,7 @@ impl GpuTimestamps {
             Err(vk::Result::NOT_READY) => return Ok(()),
             Err(error) => return Err(format!("read transfer timestamps: {error:?}")),
         }
-        self.results[frame].transfer = Some(self.span(data[0], data[1]));
+        self.transfers[frame] = Some(self.span(data[0], data[1]));
         Ok(())
     }
 }
@@ -1511,10 +1515,7 @@ impl Renderer {
         }
         timings.fence_wait = started.map(|start| start.elapsed());
         if let Some(gpu) = &mut self.gpu {
-            let profile = gpu.collect(&self.device, frame_index)?;
-            if profile.is_some() {
-                self.gpu_profile = profile;
-            }
+            self.gpu_profile = gpu.collect(&self.device, frame_index)?;
         }
         let started = measure.then(std::time::Instant::now);
         let acquired = unsafe {
@@ -1682,56 +1683,9 @@ impl Renderer {
         } else {
             self.damage_journal.update(image_index as usize)
         };
-        let is_partial = matches!(update, Update::Partial(_));
-        let update = match update {
-            Update::Nothing => {
-                // The acquired image already shows this generation: present
-                // it unchanged instead of redrawing identical pixels. Empty
-                // frames are still submitted to the queue:
-                // - `image_available` is binary, and acquire just signaled it.
-                //   It must be consumed before acquire can wait on it again,
-                //   and the only way to consume it is a wait, so this empty
-                //   submission waits on it.
-                // - The acquire must be ordered before the present for this
-                //   image; the present waits on `present_ready[image]`, which
-                //   this submission signals.
-                // - The frame fence was reset above; signaling it here lets
-                //   this slot be reused.
-                self.frame_index = (self.frame_index + 1) % FRAMES;
-                let wait = [vk::SemaphoreSubmitInfo::default()
-                    .semaphore(image_available)
-                    .stage_mask(vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT)];
-                let present_semaphore = self.present_ready[image_index as usize];
-                let signal = [vk::SemaphoreSubmitInfo::default()
-                    .semaphore(present_semaphore)
-                    .stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS)];
-                let submit = [vk::SubmitInfo2::default()
-                    .wait_semaphore_infos(&wait)
-                    .signal_semaphore_infos(&signal)];
-                unsafe { self.device.queue_submit2(self.queue, &submit, fence) }
-                    .map_err(vk_error("submit present signal"))?;
-                let swaps = [self.swapchain];
-                let indices = [image_index];
-                let present = vk::PresentInfoKHR::default()
-                    .wait_semaphores(std::slice::from_ref(&present_semaphore))
-                    .swapchains(&swaps)
-                    .image_indices(&indices);
-                timings.present_call = started.map(|start| start.elapsed());
-                match unsafe { self.swapchain_loader.queue_present(self.queue, &present) } {
-                    Ok(_) => return Ok(timings),
-                    // Out of date: fall through with a full repaint on the
-                    // rebuilt swapchain's next acquire.
-                    Err(vk::Result::ERROR_OUT_OF_DATE_KHR | vk::Result::SUBOPTIMAL_KHR) => {
-                        let rebuilt =
-                            self.recreate_swapchain(self.extent.width, self.extent.height, true)?;
-                        timings.surface_rebuild =
-                            started.filter(|_| rebuilt).map(|start| start.elapsed());
-                        return Ok(timings);
-                    }
-                    Err(error) => return Err(format!("present frame: {error:?}")),
-                }
-            }
-            Update::Partial(partial_damage) => {
+        let draw = !matches!(update, Update::Nothing);
+        if draw {
+            let (damage, old_layout) = if let Update::Partial(partial_damage) = update {
                 let height_u32 = height as u32;
                 let bands: Vec<DamageBandRect> = partial_damage
                     .bands()
@@ -1757,44 +1711,34 @@ impl Renderer {
                         })
                     })
                     .collect();
-                Some((bands, vk::ImageLayout::PRESENT_SRC_KHR))
-            }
-            Update::Full => None,
-        };
-        let (damage, old_layout) = match update {
-            Some((bands, layout)) => (Some(bands), layout),
-            None => (None, vk::ImageLayout::UNDEFINED),
-        };
-        // Rows outside the scissored bands keep their previous pixels. The
-        // journal only returns `Partial` for an image at most one generation
-        // behind whose bands cover every row changed since, so those pixels
-        // are exactly this generation's content.
-        debug_assert!(
-            damage.is_none() || is_partial,
-            "partial redraw requires a live swapchain image"
-        );
-        record_frame(
-            &self.device,
-            frame,
-            &FrameDraw {
-                image: self.swapchain_images[image_index as usize],
-                view: self.image_views[image_index as usize],
-                background: self.background_pipeline,
-                text: self.text_pipeline,
-                layout: self.pipeline_layout,
-                push,
-                instances: count as u32,
-                extent: self.extent,
-                background_color,
-                draw_background,
-                final_layout: vk::ImageLayout::PRESENT_SRC_KHR,
-                readback: None,
-                timestamps: self.gpu.as_ref().map(|gpu| (gpu, frame_index)),
-                damage,
-                old_layout,
-            },
-        )?;
-        self.damage_journal.drawn(image_index as usize);
+                (Some(bands), vk::ImageLayout::PRESENT_SRC_KHR)
+            } else {
+                (None, vk::ImageLayout::UNDEFINED)
+            };
+            record_frame(
+                &self.device,
+                frame,
+                &FrameDraw {
+                    image: self.swapchain_images[image_index as usize],
+                    view: self.image_views[image_index as usize],
+                    background: self.background_pipeline,
+                    text: self.text_pipeline,
+                    layout: self.pipeline_layout,
+                    push,
+                    instances: count as u32,
+                    extent: self.extent,
+                    background_color,
+                    draw_background,
+                    final_layout: vk::ImageLayout::PRESENT_SRC_KHR,
+                    readback: None,
+                    timestamps: self.gpu.as_ref().map(|gpu| (gpu, frame_index)),
+                    damage,
+                    old_layout,
+                },
+            )?;
+        }
+        // Even an unchanged image needs an ordered wait and signal to
+        // consume the acquire semaphore and retire the frame fence.
         let wait = [vk::SemaphoreSubmitInfo::default()
             .semaphore(frame.image_available)
             .stage_mask(vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT)];
@@ -1805,10 +1749,13 @@ impl Renderer {
             .stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS)];
         let submit = [vk::SubmitInfo2::default()
             .wait_semaphore_infos(&wait)
-            .command_buffer_infos(&commands)
+            .command_buffer_infos(if draw { &commands } else { &[] })
             .signal_semaphore_infos(&signal)];
+        // SAFETY: the frame fence has retired, the acquire semaphore is
+        // signalled, and this image owns its presentation semaphore.
         unsafe { self.device.queue_submit2(self.queue, &submit, frame.fence) }
             .map_err(vk_error("submit frame"))?;
+        self.damage_journal.drawn(image_index as usize);
         timings.record_submit = started.map(|start| start.elapsed());
         let swaps = [self.swapchain];
         let indices = [image_index];
@@ -1817,6 +1764,8 @@ impl Renderer {
             .swapchains(&swaps)
             .image_indices(&indices);
         let started = measure.then(std::time::Instant::now);
+        // SAFETY: the acquired image is in PRESENT_SRC_KHR and presentation
+        // waits for the signal submitted above, including for a reused image.
         let present_status = unsafe { self.swapchain_loader.queue_present(self.queue, &present) };
         timings.present_call = started.map(|start| start.elapsed());
         self.frame_index = (self.frame_index + 1) % FRAMES;
@@ -4368,7 +4317,7 @@ mod tests {
                 (1u64 << valid_bits) - 1
             },
             period_ns,
-            results: [GpuFrameTimings::default(); FRAMES],
+            transfers: [None; FRAMES],
             submitted: [const { std::cell::Cell::new(false) }; FRAMES],
         }
     }
