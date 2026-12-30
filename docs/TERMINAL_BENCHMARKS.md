@@ -31,7 +31,7 @@ one of Alacritty, Kitty, WezTerm or xterm. It reports missing tools; it does not
 install packages. `--nvim` also
 requires Neovim with the Lua autocmd/highlight APIs (tested with 0.10.4).
 
-Aura is selected from `target/release/aura`, then `PATH`; `--aura PATH` overrides
+Aura is selected from `target/release/izar`, then `PATH`; `--aura PATH` overrides
 this. `--build` explicitly runs `cargo build --release --locked` before timing
 (Rust and `glslc` must already be installed). Binaries are not rebuilt implicitly.
 Other installed emulators and the actual Fontconfig regular face are detected.

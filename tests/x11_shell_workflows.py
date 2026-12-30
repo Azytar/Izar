@@ -21,7 +21,7 @@ def main():
     if subprocess.run(["xdpyinfo"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode:
         print("SKIP: no live X11 display")
         return 77
-    binary = str(Path(sys.argv[1] if len(sys.argv) > 1 else "target/release/aura").resolve())
+    binary = str(Path(sys.argv[1] if len(sys.argv) > 1 else "target/release/izar").resolve())
     with tempfile.TemporaryDirectory(prefix="aura-shell-") as directory:
         root = Path(directory)
         helper = root / "shell"

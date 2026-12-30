@@ -20,12 +20,12 @@ def main():
     if subprocess.run(["xdpyinfo"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode:
         print("SKIP: no live X11 display")
         return 77
-    binary = str(Path(sys.argv[1] if len(sys.argv) > 1 else "target/release/aura").resolve())
+    binary = str(Path(sys.argv[1] if len(sys.argv) > 1 else "target/release/izar").resolve())
     selected = sys.argv[2] if len(sys.argv) > 2 else "all"
     with tempfile.TemporaryDirectory(prefix="aura-input-") as directory:
         root = Path(directory)
-        (root / "aura").mkdir()
-        (root / "aura" / "config.toml").write_text("[window]\ncolumns = 40\nlines = 12\npadding_x = 3\npadding_y = 5\n")
+        (root / "izar").mkdir()
+        (root / "izar" / "config.toml").write_text("[window]\ncolumns = 40\nlines = 12\npadding_x = 3\npadding_y = 5\n")
         control = root / "control"
         os.mkfifo(control)
         keys = root / "keys"

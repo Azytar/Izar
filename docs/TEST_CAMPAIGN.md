@@ -269,11 +269,11 @@ not a project coverage percentage.
 Executed sequentially on `:99`, all exited 0 without internal skips:
 
 ```sh
-./tests/e2e_shell_smoke.sh target/release/aura
-python3 tests/x11_daily_use.py target/release/aura
-python3 tests/x11_input_regressions.py target/release/aura
-python3 tests/x11_shell_workflows.py target/release/aura
-python3 tests/x11_resize.py target/release/aura
+./tests/e2e_shell_smoke.sh target/release/izar
+python3 tests/x11_daily_use.py target/release/izar
+python3 tests/x11_input_regressions.py target/release/izar
+python3 tests/x11_shell_workflows.py target/release/izar
+python3 tests/x11_resize.py target/release/izar
 ```
 
 These exercise real PTY/shell round trips, Bash editing and synthetic no-echo

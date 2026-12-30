@@ -1,21 +1,43 @@
 # Identity migration (Aura -> Izar)
 
-Not completed. The repository still builds the `aura` binary from the
-`aura-*` crates, uses `AURA_*` environment variables, `~/.config/aura` and the
-`AURA Terminal` WM_CLASS. No rename was attempted partially, because a partial
-rename is worse than none: it breaks configuration lookup, WM rules and
-scripts at the same time.
+Completed in this campaign, on `engineering/izar-final-light`.
 
-Concrete prerequisites for a safe migration, none of which is a graphics
-blocker:
+## Renamed
 
-- rename the six crates and the workspace members, then the binary and
-  `WM_CLASS`;
-- keep `~/.config/aura` as a documented fallback while preferring
-  `~/.config/izar`, without deleting personal files;
-- keep the historical changelog and license references;
-- update desktop entry, scripts, tests, CI and docs;
-- verify `izar --version`, `--help`, startup, config, PTY, clipboard, X11,
-  Vulkan and the full suite.
+| Surface | Before | After |
+|---|---|---|
+| Binary (`crates/aura-app`) | `aura` | `izar` |
+| X11 WM_CLASS res_name | `aura` | `izar` |
+| Default window class | `AURA Terminal` | `IZAR Terminal` |
+| Desktop entry (Name/Exec/TryExec) | `AURA Terminal` / `aura` | `IZAR Terminal` / `izar` |
+| Config directory | `~/.config/aura` | `~/.config/izar` |
+| Environment flags | `AURA_PERF`, `AURA_PERF_SAMPLES`, `AURA_GPU_PROFILE`, `AURA_DEBUG_KEYBOARD`, `AURA_DAMAGE` | `IZAR_PERF`, ... (legacy `AURA_*` still read) |
+| Perf output prefix | `aura perf:` / `aura perf-sample:` | `izar perf:` / `izar perf-sample:` |
+| CLI text, error prefix, Vulkan app name | `aura ...` | `izar ...` |
+| Test harness config dirs | `$XDG_CONFIG_HOME/aura` | `$XDG_CONFIG_HOME/izar` |
+| Docs and scripts binary path | `target/release/aura` | `target/release/izar` |
 
-The migration remains the largest outstanding deliverable.
+## Compatibility
+
+- `IZAR_*` takes precedence; when it is unset the pre-rename `AURA_*`
+  spelling is read, so existing scripts keep working (`perf::flag`).
+- On first run `~/.config/aura/config.toml` (and its imported files) is
+  copied once to `~/.config/izar/config.toml` if the target does not exist
+  and the legacy file validates. The legacy directory is never modified or
+  deleted. Covered by `legacy_config_migrates_once_and_is_never_modified`.
+- `tests/x11_diagnostics.py` parses the new `izar perf:` prefix; the legacy
+  `AURA_PERF` variable it sets still drives the flag.
+
+## Kept as historical names
+
+- The six crate names (`aura-core`, `aura-pty`, `aura-text`, `aura-render`,
+  `aura-config`, `aura-app`) and the project directory: crate renames are a
+  separate, larger change with no user-visible effect.
+- `CHANGELOG.md` history, license, and past campaign reports.
+- The terminal-bench adapter `kind = "aura"` (a harness identifier, not the
+  product name).
+
+## Verified
+
+`izar --version`, `--help`, `--check-config`, `--print-config`, config
+migration test, workspace tests, clippy `-D warnings`, release build.

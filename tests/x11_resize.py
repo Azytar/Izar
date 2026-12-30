@@ -23,15 +23,15 @@ def main():
     if subprocess.run(["xdpyinfo"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode:
         print("SKIP: no X11 display")
         return 77
-    binary = str(Path(sys.argv[1] if len(sys.argv) > 1 else "target/release/aura").resolve())
+    binary = str(Path(sys.argv[1] if len(sys.argv) > 1 else "target/release/izar").resolve())
     with tempfile.TemporaryDirectory(prefix="aura-resize-") as directory:
         root = Path(directory)
-        (root / "aura").mkdir()
-        config = root / "aura/config.toml"
+        (root / "izar").mkdir()
+        config = root / "izar/config.toml"
         for invalid in ["[font]\nsizee = 13", "[cursor]\nblink = 'false'", "[window]\npadding_x = 4294967296"]:
             config.write_text(invalid)
             result = subprocess.run([binary], env=dict(os.environ, XDG_CONFIG_HOME=str(root)), capture_output=True, timeout=3)
-            assert result.returncode == 1 and b"aura:" in result.stderr, "invalid configuration was silently ignored"
+            assert result.returncode == 1 and b"izar:" in result.stderr, "invalid configuration was silently ignored"
         print("PASS: invalid configuration produces actionable startup errors")
         config.write_text('''[font]
 family = "monospace"

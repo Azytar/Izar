@@ -11,13 +11,13 @@ from x11_protocols import Fixture, cursor_is_hidden
 
 
 def main():
-    binary = str(Path(sys.argv[1] if len(sys.argv) > 1 else "target/release/aura").resolve())
+    binary = str(Path(sys.argv[1] if len(sys.argv) > 1 else "target/release/izar").resolve())
     with tempfile.TemporaryDirectory(prefix="aura-config-") as directory:
         root = Path(directory)
-        (root / "aura").mkdir()
+        (root / "izar").mkdir()
         (root / "work").mkdir()
-        config_path = root / "aura/config.toml"
-        theme = root / "aura/theme.toml"
+        config_path = root / "izar/config.toml"
+        theme = root / "izar/theme.toml"
         theme.write_text('[colors]\nbackground="#203040"\nforeground="#ffaa33"\n')
         config = f'''[general]
 import = ["theme.toml"]

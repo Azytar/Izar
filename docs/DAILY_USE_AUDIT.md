@@ -36,13 +36,13 @@ cargo check --workspace --all-targets --all-features --locked
 cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
 cargo test --workspace --all-targets --all-features --locked -- --nocapture
 cargo build --release --locked
-python3 tests/x11_daily_use.py target/release/aura
-bash tests/e2e_shell_smoke.sh target/release/aura
-./target/release/aura --doctor
+python3 tests/x11_daily_use.py target/release/izar
+bash tests/e2e_shell_smoke.sh target/release/izar
+./target/release/izar --doctor
 ```
 
 For current pointer-theme and history-selection regressions, also run
-`python3 tests/x11_pointer_selection.py target/release/aura` on a dedicated
+`python3 tests/x11_pointer_selection.py target/release/izar` on a dedicated
 X11 display. It checks exact themed cursor images and selection drags at a
 screen edge without padding, including stationary scrolling and wheel events.
 

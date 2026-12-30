@@ -85,7 +85,7 @@ def main():
     save()
     stages = [("core", ["cargo", "test", "-p", "aura-core", "terminal::campaign", "--locked", "--", "--nocapture", "--test-threads=1"], False), ("text", ["cargo", "test", "-p", "aura-text", "campaign::", "--locked", "--", "--nocapture", "--test-threads=1"], False)]
     if args.gpu != "off":
-        stages += [("vulkan", ["vulkaninfo", "--summary"], True), ("gpu", ["cargo", "test", "-p", "aura-render", "--test", "campaign_gpu", "--test", "cell_graphics_gpu", "--test", "offscreen_gpu", "--locked", "--", "--nocapture", "--test-threads=1"], True), ("build", ["cargo", "build", "--release", "--locked"], False), ("native", ["python3", "tests/x11_campaign.py", "target/release/aura"], True)]
+        stages += [("vulkan", ["vulkaninfo", "--summary"], True), ("gpu", ["cargo", "test", "-p", "aura-render", "--test", "campaign_gpu", "--test", "cell_graphics_gpu", "--test", "offscreen_gpu", "--locked", "--", "--nocapture", "--test-threads=1"], True), ("build", ["cargo", "build", "--release", "--locked"], False), ("native", ["python3", "tests/x11_campaign.py", "target/release/izar"], True)]
     for name, command, gpu in stages:
         if not stage(name, command, gpu):
             report["outcome"] = "INCOMPLETE" if report["stages"][-1]["status"] == "INCOMPLETE" else "FAILED"

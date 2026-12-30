@@ -63,14 +63,17 @@ def main():
     if subprocess.run(["xdpyinfo"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode:
         print("SKIP: no live X11 display")
         return 77
-    binary = str(Path(sys.argv[1] if len(sys.argv) > 1 else "target/release/aura").resolve())
+    binary = str(Path(sys.argv[1] if len(sys.argv) > 1 else "target/release/izar").resolve())
     processes = []
     with tempfile.TemporaryDirectory(prefix="aura-x11-") as directory:
         root = Path(directory)
-        config = root / "aura"
+        config = root / "izar"
         config.mkdir()
+        # A family that ships Bold/Italic/Bold Italic: the default monospace
+        # here may be a family with only a Regular face, and explicit style
+        # faces are a hard error when missing.
         (config / "config.toml").write_text('''[font]
-family = "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf"
+family = "Liberation Mono"
 size = 13
 letter_spacing = 2
 line_spacing = 3

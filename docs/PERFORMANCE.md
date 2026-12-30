@@ -351,8 +351,8 @@ git worktree add --detach /tmp/aura-resize-baseline 29c9056
 CARGO_TARGET_DIR=/tmp/aura-resize-baseline-target cargo build --release --locked \
   --manifest-path /tmp/aura-resize-baseline/Cargo.toml
 cargo build --release --locked
-python3 tests/x11_zoom_latency.py /tmp/aura-resize-baseline-target/release/aura
-python3 tests/x11_zoom_latency.py target/release/aura
+python3 tests/x11_zoom_latency.py /tmp/aura-resize-baseline-target/release/izar
+python3 tests/x11_zoom_latency.py target/release/izar
 cargo bench --offline -p aura-core --bench workloads
 ```
 

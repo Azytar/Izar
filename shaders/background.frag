@@ -24,11 +24,22 @@ void main() {
         fg = cell.fg;
         bg = cell.bg;
         if ((cell.flags & 64u) != 0u) { uint swap = fg; fg = bg; bg = swap; }
-        if ((cell.flags & 128u) != 0u) fg = (fg & 0x00fefefeu) >> 1u;
-        if (grid.selection_start != 0xffffffffu && index >= grid.selection_start && index <= grid.selection_end) bg = grid.selection_color;
         flags = cell.flags;
-        stored_underline = cell.underline_color;
+        bool selected = grid.selection_start != 0xffffffffu && index >= grid.selection_start && index <= grid.selection_end;
+        if (selected) bg = grid.selection_color;
         is_cursor = grid.cursor_visible != 0u && index == grid.cursor;
+        // Most cells of a dense screen are plain: no decoration, no cursor.
+        // Their fragment only outputs the cell background, so leave before the
+        // per-fragment decoration and cursor arithmetic. The visible result
+        // is identical to falling through (fg is only read by decorations and
+        // the dim flag only darkens fg).
+        bool decorated = (flags & 256u) == 0u && (flags & 48u) != 0u;
+        if (!decorated && !selected && !is_cursor) {
+            color = unpack_color(bg);
+            return;
+        }
+        if ((flags & 128u) != 0u) fg = (fg & 0x00fefefeu) >> 1u;
+        stored_underline = cell.underline_color;
         local_y = float(p.y) - float(row) * grid.cell_height;
         local_x = float(p.x) - float(col) * grid.cell_width;
     } else {

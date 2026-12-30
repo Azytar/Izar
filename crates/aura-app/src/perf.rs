@@ -25,12 +25,32 @@ const NAMES: [&str; 17] = [
 ];
 
 pub fn flag(name: &str) -> Result<bool, std::io::Error> {
-    match std::env::var_os(name) {
+    // IZAR_* is the current name; the AURA_* name from before the rename is
+    // still honoured when the IZAR_* one is unset, so existing scripts keep
+    // working. IZAR_PERF etc. take precedence when both are set.
+    let legacy = legacy_name(name);
+    let (name, value): (String, Option<std::ffi::OsString>) = match std::env::var_os(name) {
+        Some(value) => (name.to_owned(), Some(value)),
+        None => match legacy {
+            Some(legacy) => {
+                let value = std::env::var_os(&legacy);
+                (legacy, value)
+            }
+            None => (name.to_owned(), None),
+        },
+    };
+    match value {
         None => Ok(false),
         Some(value) if value == "0" => Ok(false),
         Some(value) if value == "1" => Ok(true),
         _ => Err(std::io::Error::other(format!("{name} must be 0 or 1"))),
     }
+}
+
+/// The pre-rename AURA_* spelling of an IZAR_* variable.
+fn legacy_name(name: &str) -> Option<String> {
+    name.strip_prefix("IZAR_")
+        .map(|rest| format!("AURA_{rest}"))
 }
 
 #[derive(Clone)]
@@ -177,7 +197,7 @@ impl Perf {
         let block = self.next_block;
         self.next_block += 1;
         eprintln!(
-            "aura perf: block={block} window_s={:.3} render_calls={} render_calls/s={:.2} host_intervals",
+            "izar perf: block={block} window_s={:.3} render_calls={} render_calls/s={:.2} host_intervals",
             elapsed.as_secs_f64(),
             self.render_calls,
             self.render_calls as f64 / elapsed.as_secs_f64()
@@ -185,7 +205,10 @@ impl Perf {
         if self.samples {
             for (name, samples) in NAMES.iter().zip(&mut self.stages) {
                 for value in samples.values() {
-                    eprintln!("aura perf-sample: {name} {:.3}", value.as_secs_f64() * 1000.0);
+                    eprintln!(
+                        "izar perf-sample: {name} {:.3}",
+                        value.as_secs_f64() * 1000.0
+                    );
                 }
             }
         }
@@ -193,7 +216,7 @@ impl Perf {
             if let Some((retained, quantiles)) = samples.summary() {
                 let [p50, p95, p99] = quantiles.map(|d| d.as_secs_f64() * 1000.0);
                 eprintln!(
-                    "aura perf: {name} n={} retained={retained} p50={p50:.3} p95={p95:.3} p99={p99:.3} max={:.3} ms",
+                    "izar perf: {name} n={} retained={retained} p50={p50:.3} p95={p95:.3} p99={p99:.3} max={:.3} ms",
                     samples.count,
                     samples.maximum.as_secs_f64() * 1000.0
                 );

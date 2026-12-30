@@ -52,7 +52,7 @@ fn main() {
     let opts = match arguments() {
         Ok(opts) => opts,
         Err(error) => {
-            eprintln!("aura: {error}");
+            eprintln!("izar: {error}");
             std::process::exit(1);
         }
     };
@@ -60,16 +60,16 @@ fn main() {
         return;
     };
     if let Err(error) = run(opts) {
-        eprintln!("aura: {error}");
+        eprintln!("izar: {error}");
         std::process::exit(1);
     }
 }
 
 fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
     // Validate both flags before opening X11 or spawning a child.
-    let debug_keyboard = perf::flag("AURA_DEBUG_KEYBOARD")?;
-    let mut stats = perf::Perf::new(perf::flag("AURA_PERF")?);
-    stats.set_samples(perf::flag("AURA_PERF_SAMPLES")?);
+    let debug_keyboard = perf::flag("IZAR_DEBUG_KEYBOARD")?;
+    let mut stats = perf::Perf::new(perf::flag("IZAR_PERF")?);
+    stats.set_samples(perf::flag("IZAR_PERF_SAMPLES")?);
     let termination = signals::Termination::new()?;
     let config_path = options.config_path.clone().or_else(AppConfig::config_path);
     let mut config = if let Some(path) = options.config_path.as_deref() {
@@ -224,7 +224,7 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
     renderer.set_cell_spacing(config.font.letter_spacing, config.font.line_spacing);
     renderer.set_palette(config.colors.palette());
     renderer.set_cursor_color(config.colors.cursor);
-    if perf::flag("AURA_GPU_PROFILE")? {
+    if perf::flag("IZAR_GPU_PROFILE")? {
         renderer.enable_gpu_profiling().map_err(io::Error::other)?;
     }
     // The X11 background already paints the empty window. Let the first
@@ -785,7 +785,7 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
                                 // disappear at any point. Clipboard protocol
                                 // failures must not close the terminal.
                                 if let Err(error) = clipboard.respond(&connection, request) {
-                                    eprintln!("aura: clipboard request failed: {error}");
+                                    eprintln!("izar: clipboard request failed: {error}");
                                 }
                             }
                             Event::PropertyNotify(event) => {
@@ -1054,7 +1054,7 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
                     }
                     set_class(&connection, window, &config.window.class)?;
                 }
-                Err(error) => eprintln!("aura: configuration reload rejected: {error}"),
+                Err(error) => eprintln!("izar: configuration reload rejected: {error}"),
             }
         }
         if running && font_resize_pending {
@@ -1204,12 +1204,12 @@ fn arguments() -> Result<LaunchOptions, Box<dyn std::error::Error>> {
                 return Ok(None);
             }
             Some("--version" | "-V") => {
-                println!("aura {}", env!("CARGO_PKG_VERSION"));
+                println!("izar {}", env!("CARGO_PKG_VERSION"));
                 return Ok(None);
             }
             Some("--help" | "-h") => {
                 println!(
-                    "aura {}\nUsage: aura [--config-file PATH] [--check-config | --doctor]\n  --print-config  print the default TOML configuration\n  --version       print the version\n  --help          print this help",
+                    "izar {}\nUsage: izar [--config-file PATH] [--check-config | --doctor]\n  --print-config  print the default TOML configuration\n  --version       print the version\n  --help          print this help",
                     env!("CARGO_PKG_VERSION")
                 );
                 return Ok(None);
@@ -1284,7 +1284,7 @@ fn apply_configured_modes(terminal: &mut Terminal, config: &AppConfig) {
     terminal.set_modes(next);
 }
 
-/// Reports what AURA can see on this machine, without starting a window or a
+/// Reports what IZAR can see on this machine, without starting a window or a
 /// shell. Every line is actionable: the point is to answer "is my Vulkan /
 /// display / font setup usable?" without reading a crash backtrace.
 ///
@@ -1649,7 +1649,7 @@ fn set_window_properties(
         window,
         AtomEnum::WM_CLASS,
         AtomEnum::STRING,
-        format!("aura\0{class}\0").as_bytes(),
+        format!("izar\0{class}\0").as_bytes(),
     )?;
     set_size_hints(connection, window, geometry)?;
     connection.flush()?;
@@ -2136,7 +2136,7 @@ fn set_class(
         window,
         AtomEnum::WM_CLASS,
         AtomEnum::STRING,
-        format!("aura\0{class}\0").as_bytes(),
+        format!("izar\0{class}\0").as_bytes(),
     )?;
     Ok(())
 }

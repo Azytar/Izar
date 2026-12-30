@@ -153,7 +153,7 @@ AURA_REQUIRE_GPU=1 AURA_TEST_SYMBOL_FONT=/path/to/font.ttf \
 AURA_REQUIRE_GPU=1 AURA_TEST_SYMBOL_FONT=/path/to/font.ttf \
   cargo test -p aura-render --test offscreen_gpu return_symbols --locked -- --nocapture
 AURA_REQUIRE_GPU=1 AURA_TEST_SYMBOL_FONT=/path/to/font.ttf \
-  python3 tests/x11_campaign.py target/release/aura
+  python3 tests/x11_campaign.py target/release/izar
 ```
 
 The first command expects a primary font missing `↵`, to exercise fallback.

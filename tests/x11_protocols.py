@@ -15,8 +15,8 @@ from x11_daily_use import capture, run, wait_for, window_for
 class Fixture:
     def __init__(self, root, binary, output, config="", *, argv=None, complete_config=False, title="READY"):
         self.root = root
-        (root / "aura").mkdir(parents=True, exist_ok=True)
-        (root / "aura/config.toml").write_text(config if complete_config else '[window]\ncolumns=20\nlines=8\npadding_x=4\npadding_y=6\n[cursor]\nblink=false\n' + config)
+        (root / "izar").mkdir(parents=True, exist_ok=True)
+        (root / "izar/config.toml").write_text(config if complete_config else '[window]\ncolumns=20\nlines=8\npadding_x=4\npadding_y=6\n[cursor]\nblink=false\n' + config)
         self.received = root / "input"
         fifo = root / "control"
         os.mkfifo(fifo)
@@ -95,7 +95,7 @@ def main():
     if subprocess.run(["xdpyinfo"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode:
         print("SKIP: dedicated X11 unavailable")
         return 77
-    binary = str(Path(sys.argv[1] if len(sys.argv) > 1 else "target/release/aura").resolve())
+    binary = str(Path(sys.argv[1] if len(sys.argv) > 1 else "target/release/izar").resolve())
     with tempfile.TemporaryDirectory(prefix="aura-protocols-") as directory:
         fixture = Fixture(Path(directory) / "mouse", binary, b"\x1b[?1003;1004;1006h")
         other = None

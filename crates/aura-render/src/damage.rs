@@ -1,0 +1,481 @@
+//! Per-swapchain-image damage tracking for the WSI path (FINAL LIGHT M1).
+//!
+//! Every swapchain image is a separate target. A partial redraw may only use
+//! `LOAD` on an image whose pixels are still the last presented frame, so the
+//! journal remembers, per image, which generation of the terminal content it
+//! holds and which rows changed since it was drawn.
+//!
+//! The journal owns one semantic guarantee: [`Update::Nothing`] means the
+//! acquired image is already pixel-equivalent to the current visual state.
+//!
+//! Rules:
+//! - A generation is *exact* when its content differs from the previous one
+//!   only in rows the journal recorded. A transition carrying damage that is
+//!   not expressible as dirty rows (cursor style, blink phase, selection, a
+//!   re-themed palette, ...) is *inexact*: it is recorded with
+//!   [`DamageJournal::advance`]`(.., non_row = true)` and no image can claim
+//!   pixel equivalence across it.
+//! - An image acquired for the current generation with `valid == g` already
+//!   contains the full content of `g`: nothing to draw.
+//! - An image that was never drawn has no pixels worth preserving: full
+//!   redraw with `old_layout = UNDEFINED`.
+//! - Otherwise the image owes every row damaged since its generation, and a
+//!   full redraw if any generation in between was inexact. The bands are
+//!   coalesced into one bounding rectangle; the journal is bounded, and an
+//!   image whose history overflowed is redrawn in full.
+//! - A swapchain recreation or format change resets the journal, so the next
+//!   acquire is a full redraw.
+//!
+//! Inexactness is a property of the transition, not of the generation: once
+//! an image is drawn for the target generation it is exact again, and later
+//! exact transitions can still present it unchanged. Nothing is cleared
+//! globally when one image is repaired; every image decides from its own
+//! `valid` generation.
+
+/// A half-open row band `[start, end)` covering the full column range.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct DamageRows {
+    pub start: u32,
+    pub end: u32,
+}
+
+impl DamageRows {
+    pub(crate) const fn new(start: u32, end: u32) -> Self {
+        Self { start, end }
+    }
+
+    fn union(self, other: Self) -> Self {
+        Self {
+            start: self.start.min(other.start),
+            end: self.end.max(other.end),
+        }
+    }
+}
+
+/// What one acquired image needs before it can be presented again.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Update {
+    /// The image already holds the current generation; present without drawing.
+    Nothing,
+    /// Repaint only this band; the rest of the image is preserved.
+    Partial(DamageRows),
+    /// Repaint the whole image; previous contents are undefined.
+    Full,
+}
+
+const IMAGES: usize = 8;
+const HISTORY: usize = 16;
+/// Generations whose exactness is remembered. Older generations are treated
+/// as inexact, which only ever costs a full redraw.
+const RECORDED: usize = 16;
+
+/// Exactness history for recent generations, indexed by `generation % RECORDED`.
+///
+/// An entry is valid only when `epoch` matches the current swapchain epoch and
+/// `generation` matches the generation that slot describes; anything else is
+/// unknown and conservatively inexact.
+#[derive(Clone, Copy, Default)]
+struct Recorded {
+    generation: u64,
+    epoch: u64,
+    exact: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+struct ImageState {
+    /// Content generation the image holds; 0 means "unknown/never drawn".
+    valid: u64,
+    /// Rows damaged since `valid` was drawn, as coalesced bands.
+    bands: [Option<DamageRows>; HISTORY],
+    band_count: usize,
+}
+
+fn push_band(
+    bands: &mut [Option<DamageRows>; HISTORY],
+    count: &mut usize,
+    band: DamageRows,
+) -> bool {
+    if band.end <= band.start {
+        return true;
+    }
+    for slot in bands[..*count].iter_mut().flatten() {
+        if band.start <= slot.end && slot.start <= band.end {
+            *slot = slot.union(band);
+            return true;
+        }
+    }
+    if *count == HISTORY {
+        return false;
+    }
+    bands[*count] = Some(band);
+    *count += 1;
+    true
+}
+
+fn merge(bands: &[Option<DamageRows>; HISTORY], count: usize) -> Option<DamageRows> {
+    bands[..count]
+        .iter()
+        .flatten()
+        .copied()
+        .reduce(DamageRows::union)
+}
+
+/// Bounded per-image damage journal.
+pub(crate) struct DamageJournal {
+    generation: u64,
+    /// Bumped whenever remembered content stops being trustworthy.
+    epoch: u64,
+    // Cursor-style damage is not a function of terminal state alone, so the
+    // visual target can change without any input to the journal. Recording
+    // the exactness of the current generation on every change keeps that
+    // target-dependent decision honest: the same content generation may be
+    // exact for one cursor style and inexact for another.
+    records: [Recorded; RECORDED],
+    images: [ImageState; IMAGES],
+    image_count: usize,
+}
+
+impl Default for DamageJournal {
+    fn default() -> Self {
+        Self {
+            generation: 0,
+            epoch: 0,
+            records: [Recorded::default(); RECORDED],
+            images: [ImageState::default(); IMAGES],
+            image_count: 0,
+        }
+    }
+}
+
+impl DamageJournal {
+    /// A new swapchain: every image is unknown and the next frame is a full redraw.
+    pub(crate) fn reset(&mut self, image_count: usize) {
+        self.generation = self.generation.wrapping_add(1);
+        self.epoch = self.epoch.wrapping_add(1);
+        self.images = [ImageState::default(); IMAGES];
+        self.image_count = image_count.min(IMAGES);
+    }
+
+    fn record(&mut self, exact: bool, band: Option<DamageRows>) {
+        let slot = self.generation as usize % RECORDED;
+        self.records[slot] = Recorded {
+            generation: self.generation,
+            epoch: self.epoch,
+            exact,
+        };
+        if exact {
+            self.push_damage(band);
+        }
+        // Inexact damage is not pushed as rows: no image may present across
+        // it as if its pixels were current, so the rows would never be used.
+    }
+
+    fn push_damage(&mut self, damaged: Option<DamageRows>) {
+        let Some(band) = damaged else {
+            return;
+        };
+        for state in &mut self.images[..self.image_count] {
+            // A never-drawn image is a full redraw anyway; a current one does
+            // not need the band until it is behind again.
+            if state.valid == 0 || state.valid == self.generation {
+                continue;
+            }
+            if !push_band(&mut state.bands, &mut state.band_count, band) {
+                // Overflow: forget the history and force a full redraw.
+                *state = ImageState::default();
+            }
+        }
+    }
+
+    /// Records a new frame of terminal content. `damaged` is the bounding band
+    /// of rows that changed, or `None` when no row changed.
+    ///
+    /// `non_row` marks a frame whose visual change is not expressible as rows
+    /// (cursor style, blink phase, selection, palette): no image may present
+    /// across it as if its pixels were current.
+    pub(crate) fn advance(&mut self, damaged: Option<DamageRows>, non_row: bool) {
+        self.generation = self.generation.wrapping_add(1);
+        self.record(!non_row, damaged);
+    }
+
+    /// Whether every transition from `from` to the current generation was
+    /// exact. Unknown or evicted history is never exact.
+    fn exact_since(&self, from: u64) -> bool {
+        let mut generation = from.wrapping_add(1);
+        while generation != self.generation.wrapping_add(1) {
+            let record = self.records[generation as usize % RECORDED];
+            if record.generation != generation || record.epoch != self.epoch || !record.exact {
+                return false;
+            }
+            generation = generation.wrapping_add(1);
+        }
+        true
+    }
+
+    /// The work needed before `image` can present the current generation.
+    ///
+    /// Call [`DamageJournal::drawn`] after the frame is successfully
+    /// submitted. A frame that defers or fails must not call it: the damage
+    /// stays pending for the next attempt.
+    pub(crate) fn update(&self, image: usize) -> Update {
+        if image >= self.image_count {
+            return Update::Full;
+        }
+        let state = &self.images[image];
+        if state.valid == self.generation {
+            return Update::Nothing;
+        }
+        if state.valid == 0 || !self.exact_since(state.valid) {
+            return Update::Full;
+        }
+        match merge(&state.bands, state.band_count) {
+            // Nothing changed since this image was drawn: its pixels are
+            // identical to the current content, present them unchanged.
+            None => Update::Nothing,
+            Some(band) => Update::Partial(band),
+        }
+    }
+
+    /// The image now holds the current generation.
+    pub(crate) fn drawn(&mut self, image: usize) {
+        if image < self.image_count {
+            self.images[image] = ImageState {
+                valid: self.generation,
+                ..ImageState::default()
+            };
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rows(start: u32, end: u32) -> Option<DamageRows> {
+        Some(DamageRows::new(start, end))
+    }
+
+    #[test]
+    fn fresh_journal_needs_a_full_redraw() {
+        let mut journal = DamageJournal::default();
+        journal.reset(3);
+        assert_eq!(journal.update(0), Update::Full);
+        journal.drawn(0);
+        assert_eq!(journal.update(0), Update::Nothing);
+        // Another image never received that generation.
+        assert_eq!(journal.update(1), Update::Full);
+    }
+
+    #[test]
+    fn per_image_damage_is_accumulated_until_drawn() {
+        let mut journal = DamageJournal::default();
+        journal.reset(2);
+        journal.drawn(0);
+        journal.drawn(1);
+        journal.advance(rows(4, 6), false);
+        assert_eq!(journal.update(0), Update::Partial(DamageRows::new(4, 6)));
+        journal.advance(rows(10, 12), false);
+        // Image 0 was not drawn for the second change, so it owes both bands.
+        assert_eq!(journal.update(0), Update::Partial(DamageRows::new(4, 12)));
+        journal.drawn(0);
+        assert_eq!(journal.update(0), Update::Nothing);
+        // Image 1 kept its own history and still owes both bands.
+        assert_eq!(journal.update(1), Update::Partial(DamageRows::new(4, 12)));
+        journal.drawn(1);
+        assert_eq!(journal.update(1), Update::Nothing);
+    }
+
+    #[test]
+    fn overlapping_bands_coalesce() {
+        let mut journal = DamageJournal::default();
+        journal.reset(1);
+        journal.drawn(0);
+        journal.advance(rows(2, 5), false);
+        journal.advance(rows(4, 8), false);
+        assert_eq!(journal.update(0), Update::Partial(DamageRows::new(2, 8)));
+    }
+
+    #[test]
+    fn disjoint_bands_merge_into_their_bounding_box() {
+        let mut journal = DamageJournal::default();
+        journal.reset(1);
+        journal.drawn(0);
+        journal.advance(rows(2, 5), false);
+        journal.advance(rows(20, 22), false);
+        assert_eq!(journal.update(0), Update::Partial(DamageRows::new(2, 22)));
+    }
+
+    #[test]
+    fn overflow_forces_a_full_redraw() {
+        let mut journal = DamageJournal::default();
+        journal.reset(1);
+        journal.drawn(0);
+        for n in 0..=HISTORY as u32 {
+            // Disjoint bands never coalesce; one past HISTORY overflows.
+            journal.advance(rows(n * 3, n * 3 + 1), false);
+        }
+        assert_eq!(journal.update(0), Update::Full);
+        // After the forced full redraw the journal is clean again.
+        journal.drawn(0);
+        assert_eq!(journal.update(0), Update::Nothing);
+    }
+
+    #[test]
+    fn swapchain_reset_forces_full() {
+        let mut journal = DamageJournal::default();
+        journal.reset(2);
+        journal.drawn(1);
+        assert_eq!(journal.update(1), Update::Nothing);
+        // A new swapchain discards every image's contents.
+        journal.reset(2);
+        assert_eq!(journal.update(1), Update::Full);
+        // Out-of-range images (a shrunken swapchain) are always full.
+        assert_eq!(journal.update(7), Update::Full);
+    }
+
+    #[test]
+    fn unchanged_content_can_be_presented_without_drawing() {
+        let mut journal = DamageJournal::default();
+        journal.reset(2);
+        journal.drawn(0);
+        // One generation passes with no damage: image 0 is stale but its
+        // pixels are identical to the current content.
+        journal.advance(None, false);
+        assert_eq!(journal.update(0), Update::Nothing);
+        journal.drawn(0);
+        journal.advance(rows(3, 4), false);
+        journal.drawn(1);
+        // Image 0 was drawn before the change and now owes the band.
+        assert_eq!(journal.update(0), Update::Partial(DamageRows::new(3, 4)));
+    }
+
+    #[test]
+    fn focus_loss_without_row_damage_forces_a_full_redraw() {
+        let mut journal = DamageJournal::default();
+        journal.reset(2);
+        journal.drawn(0);
+        // The cursor style changed; no row is dirty.
+        journal.advance(None, true);
+        assert_eq!(journal.update(0), Update::Full);
+        journal.drawn(0);
+        assert_eq!(journal.update(0), Update::Nothing);
+    }
+
+    #[test]
+    fn focus_regain_without_row_damage_forces_a_full_redraw() {
+        let mut journal = DamageJournal::default();
+        journal.reset(2);
+        journal.drawn(0);
+        journal.advance(None, true);
+        journal.drawn(0);
+        // Focus regained: the cursor is filled again, still no dirty row.
+        journal.advance(None, true);
+        assert_eq!(journal.update(0), Update::Full);
+        journal.drawn(0);
+        assert_eq!(journal.update(0), Update::Nothing);
+    }
+
+    #[test]
+    fn cursor_blink_without_row_damage_forces_a_full_redraw() {
+        let mut journal = DamageJournal::default();
+        journal.reset(1);
+        journal.drawn(0);
+        journal.advance(None, true);
+        assert_eq!(journal.update(0), Update::Full);
+    }
+
+    #[test]
+    fn images_at_different_generations_each_decide_from_their_own() {
+        let mut journal = DamageJournal::default();
+        journal.reset(3);
+        journal.drawn(0);
+        journal.advance(rows(1, 2), false);
+        journal.drawn(1);
+        journal.advance(None, true);
+        // Image 0 predates the inexact transition: full.
+        assert_eq!(journal.update(0), Update::Full);
+        // Image 1 was drawn before it too: full.
+        assert_eq!(journal.update(1), Update::Full);
+        journal.drawn(1);
+        // Repairing image 1 does not make image 0's history exact.
+        assert_eq!(journal.update(0), Update::Full);
+    }
+
+    #[test]
+    fn exact_transitions_after_an_inexact_one_present_unchanged() {
+        let mut journal = DamageJournal::default();
+        journal.reset(1);
+        journal.drawn(0);
+        journal.advance(None, true);
+        journal.drawn(0);
+        journal.advance(None, false);
+        assert_eq!(journal.update(0), Update::Nothing);
+        journal.advance(rows(5, 6), false);
+        assert_eq!(journal.update(0), Update::Partial(DamageRows::new(5, 6)));
+    }
+
+    #[test]
+    fn reacquired_repaired_image_is_a_no_op() {
+        let mut journal = DamageJournal::default();
+        journal.reset(2);
+        journal.drawn(0);
+        journal.advance(None, true);
+        assert_eq!(journal.update(1), Update::Full);
+        journal.drawn(1);
+        // Image 0 is still stale, image 1 is repaired; reacquiring image 1
+        // while the generation is unchanged is a genuine no-op.
+        assert_eq!(journal.update(1), Update::Nothing);
+        assert_eq!(journal.update(0), Update::Full);
+    }
+
+    #[test]
+    fn evicted_history_is_never_exact() {
+        let mut journal = DamageJournal::default();
+        journal.reset(1);
+        journal.drawn(0);
+        // Enough exact generations to overwrite the record of the oldest
+        // transition since this image was drawn.
+        for _ in 0..=RECORDED {
+            journal.advance(None, false);
+        }
+        assert_eq!(journal.update(0), Update::Full);
+    }
+
+    #[test]
+    fn deferred_frame_keeps_damage_pending() {
+        let mut journal = DamageJournal::default();
+        journal.reset(1);
+        journal.drawn(0);
+        journal.advance(rows(2, 3), false);
+        // A deferred render decides but never submits: no `drawn`.
+        assert_eq!(journal.update(0), Update::Partial(DamageRows::new(2, 3)));
+        assert_eq!(journal.update(0), Update::Partial(DamageRows::new(2, 3)));
+        journal.drawn(0);
+        assert_eq!(journal.update(0), Update::Nothing);
+    }
+
+    #[test]
+    fn failed_frame_is_retried_as_full_after_an_inexact_transition() {
+        let mut journal = DamageJournal::default();
+        journal.reset(1);
+        journal.drawn(0);
+        journal.advance(None, true);
+        // The render errored before submitting: no `drawn`.
+        assert_eq!(journal.update(0), Update::Full);
+        assert_eq!(journal.update(0), Update::Full);
+    }
+
+    #[test]
+    fn genuine_no_op_updates_return_nothing() {
+        let mut journal = DamageJournal::default();
+        journal.reset(2);
+        journal.drawn(0);
+        journal.drawn(1);
+        assert_eq!(journal.update(0), Update::Nothing);
+        assert_eq!(journal.update(1), Update::Nothing);
+        journal.advance(None, false);
+        // No content changed at all; both images are pixel-equivalent.
+        assert_eq!(journal.update(0), Update::Nothing);
+        assert_eq!(journal.update(1), Update::Nothing);
+    }
+}

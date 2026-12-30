@@ -23,8 +23,8 @@ def parser():
     cli.add_argument('--quick', action='store_true', help='prueba corta de funcionamiento; no sirve para rankings estables')
     cli.add_argument('--output', type=Path, help='carpeta NUEVA fuera de Git; por defecto ~/.local/state/aura/benchmarks/')
     cli.add_argument('--config', type=Path, help='TOML personalizado; normalmente no hace falta')
-    cli.add_argument('--aura', help='ruta al binario Aura; por defecto target/release/aura o PATH')
-    cli.add_argument('--build', action='store_true', help='compilar Aura en release antes de medir')
+    cli.add_argument('--aura', help='ruta al binario Izar; por defecto target/release/izar o PATH')
+    cli.add_argument('--build', action='store_true', help='compilar Izar en release antes de medir')
     cli.add_argument('--font', help='familia Fontconfig; por defecto DejaVu Sans Mono o su sustituta disponible')
     session = cli.add_mutually_exclusive_group()
     session.add_argument('--display', help='servidor X11 específico, p. ej. :1')
@@ -50,7 +50,7 @@ def discover(aura=None, font=None, *, allow_missing_aura=False):
     omissions = []
     for kind in KINDS:
         if kind == 'aura':
-            local = ROOT / 'target/release/aura'
+            local = ROOT / 'target/release/izar'
             binary = aura if aura else (str(local) if local.is_file() and os.access(local, os.X_OK) else shutil.which('aura'))
         else:
             binary = shutil.which(kind)

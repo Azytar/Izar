@@ -10,13 +10,13 @@ power profile, kernel, Mesa, Xorg or Maverick setting is modified.
 
 ```sh
 cargo build --release --locked        # needs glslc on PATH
-sha256sum target/release/aura
+sha256sum target/release/izar
 ```
 
 ## Idle (no blink)
 
 ```sh
-DISPLAY=:0 target/release/aura --config-file /tmp/opencode/izar-lab/config-noblink.toml
+DISPLAY=:0 target/release/izar --config-file /tmp/opencode/izar-lab/config-noblink.toml
 python3 /tmp/opencode/izar-lab/collect.py <pid> --seconds 60 --label photon-idle-60s
 ```
 

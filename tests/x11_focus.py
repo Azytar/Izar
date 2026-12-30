@@ -120,7 +120,7 @@ def main():
             raise RuntimeError(f'required dedicated X11 prerequisites unavailable: {missing}')
         print(f'SKIP: dedicated X11 prerequisites unavailable: {missing}')
         return 77
-    binary=str(Path(sys.argv[1] if len(sys.argv)>1 else 'target/release/aura').resolve())
+    binary=str(Path(sys.argv[1] if len(sys.argv)>1 else 'target/release/izar').resolve())
     with tempfile.TemporaryDirectory(prefix='aura-focus-') as folder:
         focus_recovery(Path(folder),binary)
     return 0

@@ -636,7 +636,7 @@ impl WindowConfig {
             class: window
                 .get("class")
                 .and_then(toml::Value::as_str)
-                .unwrap_or("AURA Terminal")
+                .unwrap_or("IZAR Terminal")
                 .to_string(),
             dynamic_title: window
                 .get("dynamic_title")
@@ -1164,7 +1164,7 @@ impl AppConfig {
                 padding_x: DEFAULT_PADDING,
                 padding_y: DEFAULT_PADDING,
                 title: "Terminal".into(),
-                class: "AURA Terminal".into(),
+                class: "IZAR Terminal".into(),
                 dynamic_title: true,
                 present_mode: PresentMode::Mailbox,
             },
@@ -1245,11 +1245,57 @@ impl AppConfig {
         })
     }
 
-    /// Returns the standard config path `~/.config/aura/config.toml`.
+    /// Returns the standard config path `~/.config/izar/config.toml`.
     pub fn config_path() -> Option<PathBuf> {
-        // XDG config home: `~/.config/aura/config.toml` by default.
-        let config_dir = dirs::config_dir()?.join("aura");
-        Some(config_dir.join("config.toml"))
+        // XDG config home: `~/.config/izar/config.toml` by default.
+        Self::config_dir().map(|dir| dir.join("config.toml"))
+    }
+
+    /// The application config directory, `~/.config/izar` by default.
+    ///
+    /// An existing `~/.config/aura` from before the Aura→Izar rename is
+    /// adopted once: it is copied to the new directory and validated. A
+    /// legacy config that does not parse is left in place and ignored in
+    /// favour of defaults, because migrating it would only move the same
+    /// error to the new path. The legacy directory is never modified.
+    pub fn config_dir() -> Option<PathBuf> {
+        let dir = dirs::config_dir()?.join("izar");
+        Self::migrate_legacy_config(&dir);
+        Some(dir)
+    }
+
+    fn migrate_legacy_config(dir: &Path) {
+        let Some(base) = dirs::config_dir() else {
+            return;
+        };
+        let legacy = base.join("aura");
+        let target = dir.join("config.toml");
+        let source = legacy.join("config.toml");
+        if target.exists() || !source.exists() {
+            return;
+        }
+        // Validate before copying: a broken legacy file must not break the
+        // new install. Imports are resolved from the legacy file's own path.
+        if Self::load_with_sources(&source).is_err() {
+            return;
+        }
+        if std::fs::create_dir_all(dir).is_err() {
+            return;
+        }
+        let _ = std::fs::copy(&source, &target);
+        // Imported files referenced by relative path keep resolving.
+        let legacy_imports = legacy.join("imports");
+        if legacy_imports.is_dir() {
+            let _ = std::fs::create_dir_all(dir.join("imports"));
+            if let Ok(entries) = std::fs::read_dir(&legacy_imports) {
+                for entry in entries.flatten() {
+                    let path = entry.path();
+                    if path.is_file() {
+                        let _ = std::fs::copy(&path, dir.join("imports").join(entry.file_name()));
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -1336,6 +1382,60 @@ impl std::error::Error for ConfigError {}
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The Aura→Izar migration copies a valid legacy config once, never
+    /// overwrites a new one, and leaves the legacy directory untouched.
+    /// Tests run in one process, so the environment is restored afterwards.
+    #[test]
+    fn legacy_config_migrates_once_and_is_never_modified() {
+        let home = std::env::temp_dir().join(format!(
+            "izar-migration-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let legacy = home.join("aura");
+        std::fs::create_dir_all(&legacy).unwrap();
+        std::fs::write(legacy.join("config.toml"), "[font]\nsize = 17\n").unwrap();
+        let previous = std::env::var_os("XDG_CONFIG_HOME");
+        // SAFETY: env mutation; the previous value is restored below.
+        unsafe { std::env::set_var("XDG_CONFIG_HOME", &home) };
+
+        let dir = AppConfig::config_dir().unwrap();
+        assert_eq!(dir, home.join("izar"));
+        let migrated = std::fs::read_to_string(dir.join("config.toml")).unwrap();
+        assert_eq!(migrated, "[font]\nsize = 17\n");
+        // The legacy file is still there, byte for byte.
+        assert_eq!(
+            std::fs::read_to_string(legacy.join("config.toml")).unwrap(),
+            "[font]\nsize = 17\n"
+        );
+
+        // A second call does not overwrite an existing new config.
+        std::fs::write(dir.join("config.toml"), "[font]\nsize = 19\n").unwrap();
+        std::fs::write(legacy.join("config.toml"), "[font]\nsize = 21\n").unwrap();
+        let _ = AppConfig::config_dir();
+        assert_eq!(
+            std::fs::read_to_string(dir.join("config.toml")).unwrap(),
+            "[font]\nsize = 19\n"
+        );
+
+        // A broken legacy config is not migrated.
+        let home2 = home.join("broken");
+        std::fs::create_dir_all(home2.join("aura")).unwrap();
+        std::fs::write(home2.join("aura/config.toml"), "font = [not toml").unwrap();
+        unsafe { std::env::set_var("XDG_CONFIG_HOME", &home2) };
+        let dir2 = AppConfig::config_dir().unwrap();
+        assert!(!dir2.join("config.toml").exists());
+
+        // SAFETY: restoring the value captured above.
+        unsafe {
+            match previous {
+                Some(value) => std::env::set_var("XDG_CONFIG_HOME", value),
+                None => std::env::remove_var("XDG_CONFIG_HOME"),
+            }
+        }
+        let _ = std::fs::remove_dir_all(&home);
+    }
 
     #[test]
     fn paste_limit_fits_the_input_queue_and_geometry_saturates_without_wrapping() {

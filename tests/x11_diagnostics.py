@@ -38,8 +38,8 @@ def main():
         root = Path(directory)
         for case, (keyboard, perf) in enumerate(combinations):
             home = root / str(case)
-            (home / "aura").mkdir(parents=True)
-            (home / "aura/config.toml").write_text('[window]\ncolumns=20\nlines=8\n[cursor]\nblink=false\n')
+            (home / "izar").mkdir(parents=True)
+            (home / "izar/config.toml").write_text('[window]\ncolumns=20\nlines=8\n[cursor]\nblink=false\n')
             received = home / "input"
             helper = home / "shell"
             helper.write_text(f'''#!{sys.executable}
@@ -80,7 +80,7 @@ while True:
                     run("xdotool", "key", "ctrl+plus")
                     if perf == "1":
                         stages = ["parse", "font_resize", "window_resize", "zoom_reflow", "frame_total", "prepare", "fence_wait", "acquire", "upload", "record_submit", "present_call", "surface_rebuild"]
-                        wait_for(lambda: all(f"aura perf: {stage} n=" in log_path.read_text() for stage in stages), "missing performance stages", timeout=12)
+                        wait_for(lambda: all(f"izar perf: {stage} n=" in log_path.read_text() for stage in stages), "missing performance stages", timeout=12)
                     assert received.read_bytes() == expected, received.read_bytes()
                 except Exception:
                     log.flush()
@@ -98,7 +98,7 @@ while True:
             traces = debug and keyboard == "1"
             for message in ["DEBUG keyboard device=", "DEBUG reload:", "DEBUG key event:"]:
                 assert (message in text) == traces, (message, text)
-            assert ("aura perf:" in text) == (perf == "1"), text
+            assert ("izar perf:" in text) == (perf == "1"), text
             assert "frames/s" not in text
             print(f"PASS {sys.argv[2]} keyboard={keyboard} perf={perf}: exact raw input and gated diagnostics")
     print("PASS invalid flags rejected before X11/PTY startup")

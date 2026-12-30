@@ -17,11 +17,11 @@ def main():
     if subprocess.run(["xdpyinfo"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode:
         print("SKIP: no dedicated X11 display")
         return 77
-    binary = str(Path(sys.argv[1] if len(sys.argv) > 1 else "target/release/aura").resolve())
+    binary = str(Path(sys.argv[1] if len(sys.argv) > 1 else "target/release/izar").resolve())
     with tempfile.TemporaryDirectory(prefix="aura-nvim-") as directory:
         root = Path(directory)
-        (root / "aura").mkdir()
-        (root / "aura/config.toml").write_text('[window]\ncolumns=60\nlines=16\n[cursor]\nblink=false\n')
+        (root / "izar").mkdir()
+        (root / "izar/config.toml").write_text('[window]\ncolumns=60\nlines=16\n[cursor]\nblink=false\n')
         document = root / "document.txt"
         document.write_text("first line\nsecond line\nthird line\n")
         hover = root / "hover"

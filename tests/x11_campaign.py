@@ -23,7 +23,7 @@ def main():
             raise RuntimeError("required X11/Vulkan unavailable")
         print("SKIP X11/Vulkan unavailable")
         return 77
-    binary = str(Path(sys.argv[1] if len(sys.argv) > 1 else "target/release/aura").resolve())
+    binary = str(Path(sys.argv[1] if len(sys.argv) > 1 else "target/release/izar").resolve())
     profile = os.environ.get("AURA_PROFILE", "quick")
     sizes = {"quick": [17, 18], "extended": [12, 17, 18, 23], "exhaustive": [9, 12, 17, 18, 23, 36]}[profile]
     initial = b"\x1b[?25l\x1b[31mABCD\r\n\x1b[44m12345678"
@@ -37,8 +37,8 @@ def main():
         try:
             def launch(name, size, data):
                 home = root / name
-                (home / "aura").mkdir(parents=True)
-                (home / "aura/config.toml").write_text(f'''[font]
+                (home / "izar").mkdir(parents=True)
+                (home / "izar/config.toml").write_text(f'''[font]
 family = "{font}"
 size = {size}
 letter_spacing = 1

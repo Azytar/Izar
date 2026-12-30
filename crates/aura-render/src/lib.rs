@@ -13,6 +13,10 @@ use aura_core::{Cell, CellFlags, DEFAULT_COLOR, INDEXED_COLOR_TAG, RGB_COLOR_TAG
 use aura_text::{CACHE_FULL, Font, GlyphInfo, GlyphUpload};
 use bytemuck::{Pod, Zeroable};
 
+mod damage;
+
+use damage::{DamageJournal, DamageRows, Update};
+
 const FRAMES: usize = 2;
 const ATLAS_SIZE: u32 = 1024;
 const MAX_COLS: usize = MAX_GRID_COLUMNS;
@@ -518,6 +522,17 @@ pub struct Renderer {
     active_present: vk::PresentModeKHR,
     gpu: Option<GpuTimestamps>,
     gpu_profile: Option<GpuFrameTimings>,
+    /// Per-swapchain-image content generations and damage (WSI path only).
+    damage_journal: DamageJournal,
+    /// Rows changed by the last frame, consumed by the journal.
+    pending_damage: Vec<usize>,
+    /// Visual damage since the last frame that rows cannot express (cursor
+    /// style, blink phase, palette, spacing): the journal records an inexact
+    /// generation for it, so no image presents unchanged across it.
+    pending_non_row_damage: bool,
+    /// Blink phase painted by the last recorded frame, when the cursor was
+    /// visible then. A phase change repaints the cursor cell only.
+    last_blink: Option<bool>,
 }
 
 /// Vulkan renderer for deterministic image readback without a window system.
@@ -1095,7 +1110,7 @@ impl Renderer {
     ) -> Result<Self, String> {
         // Entry owns the dynamically loaded Vulkan loader for the entire instance lifetime.
         let entry = unsafe { Entry::load() }.map_err(|error| format!("Vulkan loader: {error}"))?;
-        let app_name = CString::new("aura").expect("static string has no nul");
+        let app_name = CString::new("izar").expect("static string has no nul");
         let app = vk::ApplicationInfo::default()
             .application_name(&app_name)
             .application_version(vk::make_api_version(0, 0, 1, 0))
@@ -1153,6 +1168,7 @@ impl Renderer {
         };
         let params = surface_parameters(&surface_context, width, height, present_mode)?;
         let swap = create_swapchain(&surface_context, &params)?;
+        let swap_image_count = swap.images.len();
         let descriptor_layout = create_descriptor_layout(&device)?;
         let push_range = [vk::PushConstantRange::default()
             .stage_flags(vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::FRAGMENT)
@@ -1252,6 +1268,14 @@ impl Renderer {
             active_present: swap.present_mode,
             gpu: None,
             gpu_profile: None,
+            damage_journal: {
+                let mut journal = DamageJournal::default();
+                journal.reset(swap_image_count);
+                journal
+            },
+            pending_damage: Vec::new(),
+            pending_non_row_damage: false,
+            last_blink: None,
         })
     }
 
@@ -1284,17 +1308,25 @@ impl Renderer {
     pub fn set_palette(&mut self, palette: Palette) {
         if self.palette != palette {
             self.grid_size = None;
+            self.pending_non_row_damage = true;
         }
         self.palette = palette;
     }
 
     /// Overrides the cursor paint; None derives it from the cell foreground.
     pub fn set_cursor_color(&mut self, color: Option<u32>) {
-        self.cursor_color = color.map(pack_rgb);
+        let packed = color.map(pack_rgb);
+        if self.cursor_color != packed {
+            self.pending_non_row_damage = true;
+        }
+        self.cursor_color = packed;
     }
 
     /// Unfocused windows show a steady hollow cursor instead of a filled cell.
-    pub const fn set_focused(&mut self, focused: bool) {
+    pub fn set_focused(&mut self, focused: bool) {
+        if self.focused != focused {
+            self.pending_non_row_damage = true;
+        }
         self.focused = focused;
     }
 
@@ -1500,6 +1532,127 @@ impl Renderer {
             self.background_coverage
                 .mode(&self.gpu_cells, &push, background_color);
         push.background_dense = u32::from(draw_background == Some(BackgroundMode::Dense));
+        // Per-image damage: every swapchain image is a separate target, so a
+        // partial redraw is only valid for an image that still holds the
+        // content it was last drawn with. The journal decides from each
+        // image's own generation whether it may present unchanged; damage the
+        // rows cannot express (cursor style, blink phase, selection, palette)
+        // is recorded as an inexact generation instead.
+        let blink = cursor_visible.then_some(cursor_blink_on);
+        let blink_changed =
+            blink.is_some() && self.last_blink.is_some_and(|last| blink != Some(last));
+        self.last_blink = blink;
+        // A blink phase change repaints only the cursor cell; the cursor is
+        // exactly one row, so a one-row band is exact.
+        let damaged_rows = if blink_changed {
+            let row = terminal.cursor().row;
+            Some(DamageRows::new(row as u32, row as u32 + 1))
+        } else if self.pending_damage.is_empty() {
+            None
+        } else {
+            Some(DamageRows::new(
+                self.pending_damage[0] as u32,
+                self.pending_damage[self.pending_damage.len() - 1] as u32 + 1,
+            ))
+        };
+        self.pending_damage.clear();
+        let non_row = std::mem::take(&mut self.pending_non_row_damage);
+        self.damage_journal.advance(damaged_rows, non_row);
+        // A harness switch for real-WSI equivalence testing: `0` always
+        // repaints in full, which must be pixel-identical to the damage path.
+        // IZAR_DAMAGE is the current name; AURA_DAMAGE is the pre-rename one.
+        let damage_setting = |name: &str| std::env::var_os(name);
+        let disabled = damage_setting("IZAR_DAMAGE")
+            .or_else(|| damage_setting("AURA_DAMAGE"))
+            .is_some_and(|value| value == "0");
+        let update = if disabled {
+            Update::Full
+        } else {
+            self.damage_journal.update(image_index as usize)
+        };
+        let update = match update {
+            Update::Nothing => {
+                // The acquired image already shows this generation: present
+                // it unchanged instead of redrawing identical pixels. Empty
+                // frames are still submitted to the queue:
+                // - `image_available` is binary, and acquire just signaled it.
+                //   It must be consumed before acquire can wait on it again,
+                //   and the only way to consume it is a wait, so this empty
+                //   submission waits on it.
+                // - The acquire must be ordered before the present for this
+                //   image; the present waits on `present_ready[image]`, which
+                //   this submission signals.
+                // - The frame fence was reset above; signaling it here lets
+                //   this slot be reused.
+                self.frame_index = (self.frame_index + 1) % FRAMES;
+                let wait = [vk::SemaphoreSubmitInfo::default()
+                    .semaphore(image_available)
+                    .stage_mask(vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT)];
+                let present_semaphore = self.present_ready[image_index as usize];
+                let signal = [vk::SemaphoreSubmitInfo::default()
+                    .semaphore(present_semaphore)
+                    .stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS)];
+                let submit = [vk::SubmitInfo2::default()
+                    .wait_semaphore_infos(&wait)
+                    .signal_semaphore_infos(&signal)];
+                unsafe { self.device.queue_submit2(self.queue, &submit, fence) }
+                    .map_err(vk_error("submit present signal"))?;
+                let swaps = [self.swapchain];
+                let indices = [image_index];
+                let present = vk::PresentInfoKHR::default()
+                    .wait_semaphores(std::slice::from_ref(&present_semaphore))
+                    .swapchains(&swaps)
+                    .image_indices(&indices);
+                timings.present_call = started.map(|start| start.elapsed());
+                match unsafe { self.swapchain_loader.queue_present(self.queue, &present) } {
+                    Ok(_) => return Ok(timings),
+                    // Out of date: fall through with a full repaint on the
+                    // rebuilt swapchain's next acquire.
+                    Err(vk::Result::ERROR_OUT_OF_DATE_KHR | vk::Result::SUBOPTIMAL_KHR) => {
+                        let rebuilt =
+                            self.recreate_swapchain(self.extent.width, self.extent.height, true)?;
+                        timings.surface_rebuild =
+                            started.filter(|_| rebuilt).map(|start| start.elapsed());
+                        return Ok(timings);
+                    }
+                    Err(error) => return Err(format!("present frame: {error:?}")),
+                }
+            }
+            Update::Partial(rows) => {
+                let top = rows.start.min(height as u32);
+                let bottom = rows.end.min(height as u32);
+                Some((
+                    vk::Rect2D {
+                        offset: vk::Offset2D {
+                            x: 0,
+                            y: (push.padding_y + top * push.cell_height as u32) as i32,
+                        },
+                        extent: vk::Extent2D {
+                            width: self.extent.width,
+                            height: ((bottom - top) * push.cell_height as u32).min(
+                                self.extent
+                                    .height
+                                    .saturating_sub(push.padding_y + top * push.cell_height as u32),
+                            ),
+                        },
+                    },
+                    vk::ImageLayout::PRESENT_SRC_KHR,
+                ))
+            }
+            Update::Full => None,
+        };
+        let (damage, old_layout) = match update {
+            Some((rect, layout)) => (Some(rect), layout),
+            None => (None, vk::ImageLayout::UNDEFINED),
+        };
+        // Rows outside the scissor keep their previous pixels. The journal
+        // only returns `Partial` for an image at most one generation behind
+        // whose band covers every row changed since, so those pixels are
+        // exactly this generation's content.
+        debug_assert!(
+            damage.is_none() || update.is_some(),
+            "partial redraw requires a live swapchain image"
+        );
         record_frame(
             &self.device,
             frame,
@@ -1517,10 +1670,11 @@ impl Renderer {
                 final_layout: vk::ImageLayout::PRESENT_SRC_KHR,
                 readback: None,
                 timestamps: self.gpu.as_ref().map(|gpu| (gpu, frame_index)),
-                damage: None,
-                old_layout: vk::ImageLayout::UNDEFINED,
+                damage,
+                old_layout,
             },
         )?;
+        self.damage_journal.drawn(image_index as usize);
         let wait = [vk::SemaphoreSubmitInfo::default()
             .semaphore(frame.image_available)
             .stage_mask(vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT)];
@@ -1567,17 +1721,26 @@ impl Renderer {
     }
 
     /// Insets the cell grid without scaling glyph pixels or cell backgrounds.
-    pub const fn set_padding(&mut self, x: u32, y: u32) {
+    pub fn set_padding(&mut self, x: u32, y: u32) {
+        if self.padding != [x, y] {
+            self.pending_non_row_damage = true;
+        }
         self.padding = [x, y];
     }
 
     /// Adjusts cell strides; font bearings and raster size stay unchanged.
-    pub const fn set_cell_spacing(&mut self, letters: i32, lines: i32) {
+    pub fn set_cell_spacing(&mut self, letters: i32, lines: i32) {
+        if self.spacing != [letters, lines] {
+            self.pending_non_row_damage = true;
+        }
         self.spacing = [letters, lines];
     }
 
     /// Sets the glyph offset without changing cell geometry.
-    pub const fn set_glyph_offset(&mut self, x: i32, y: i32) {
+    pub fn set_glyph_offset(&mut self, x: i32, y: i32) {
+        if (self.offset_x, self.offset_y) != (x, y) {
+            self.pending_non_row_damage = true;
+        }
         self.offset_x = x;
         self.offset_y = y;
     }
@@ -1588,6 +1751,7 @@ impl Renderer {
     /// re-uploads both atlases and the glyph table, then returns to idle.
     pub fn invalidate_font(&mut self) {
         self.invalidate_atlas();
+        self.pending_non_row_damage = true;
         self.gpu_glyphs.clear();
         self.gpu_glyphs.push(GpuGlyph::zeroed());
         self.gpu_cells.clear();
@@ -1718,6 +1882,10 @@ impl Renderer {
         self.format = swap.format;
         self.extent = swap.extent;
         self.active_present = swap.present_mode;
+        // A new swapchain (possibly with a different image count) starts from
+        // unknown contents: the next acquire is a full redraw.
+        self.damage_journal.reset(self.swapchain_images.len());
+        self.last_blink = None;
         Ok(true)
     }
 
@@ -1760,6 +1928,7 @@ impl Renderer {
                     self.pending_glyph_uploads.push(upload);
                 }
                 let dirty = rows_to_rebuild(height, terminal.take_dirty_rows(), grid_rebuilt);
+                self.pending_damage = dirty.clone();
                 for row in dirty {
                     for frame in &mut self.frames {
                         frame.dirty_rows[row] = true;
@@ -3276,7 +3445,11 @@ fn record_frame(device: &Device, frame: &Frame, draw: &FrameDraw) -> Result<(), 
         // before the presentation engine has released the image.
         .src_stage_mask(vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT)
         .dst_stage_mask(vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT)
-        .dst_access_mask(vk::AccessFlags2::COLOR_ATTACHMENT_WRITE)
+        // `LOAD` reads the previous attachment contents, so the barrier must
+        // make them visible for reading, not only for writing.
+        .dst_access_mask(
+            vk::AccessFlags2::COLOR_ATTACHMENT_WRITE | vk::AccessFlags2::COLOR_ATTACHMENT_READ,
+        )
         .old_layout(*old_layout)
         .new_layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL)
         .image(*image)
@@ -3967,6 +4140,8 @@ mod tests {
 
     #[test]
     fn damage_redraw_matches_full_redraw() {
+        // The reference renderer clears first: a partial redraw must be equal
+        // only when every changed row lies inside the damaged band.
         let Ok(mut font) = Font::load(None, 18.0) else {
             return;
         };

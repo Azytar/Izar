@@ -35,7 +35,7 @@ def command(label, args):
 mutations = [
     ("braille", "shaders/cell_graphics.glsl", "uint[](0u, 3u, 1u", "uint[](3u, 0u, 1u", ["cargo", "test", "-p", "aura-render", "--test", "campaign_gpu", "unicode_named_braille", "--locked", "--", "--nocapture"], "pattern="),
     ("wide-repair", "crates/aura-core/src/grid.rs", "            cells[column] = Cell::EMPTY;\n            // Invalid clipped", "            let _retained_invalid_cell = cells[column];\n            // Invalid clipped", ["cargo", "test", "-p", "aura-core", "terminal::campaign::replay_cases", "--locked", "--", "--nocapture"], "orphan leading"),
-    ("dirty-update", "crates/aura-render/src/lib.rs", "    } else {\n        dirty\n    }\n}", "    } else {\n        Vec::new()\n    }\n}", ["python3", "tests/x11_campaign.py", "target/release/aura"], "native reference missing required blue background"),
+    ("dirty-update", "crates/aura-render/src/lib.rs", "    } else {\n        dirty\n    }\n}", "    } else {\n        Vec::new()\n    }\n}", ["python3", "tests/x11_campaign.py", "target/release/izar"], "native reference missing required blue background"),
 ]
 try:
     for name, relative, old, new, test, expected in mutations:

@@ -356,7 +356,7 @@ def main():
         print("SKIP: dedicated X11 unavailable")
         return 77
     binary = str(
-        Path(sys.argv[1] if len(sys.argv) > 1 else "target/release/aura").resolve()
+        Path(sys.argv[1] if len(sys.argv) > 1 else "target/release/izar").resolve()
     )
     with tempfile.TemporaryDirectory(prefix="aura-pointer-selection-") as directory:
         root = Path(directory)

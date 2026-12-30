@@ -19,7 +19,7 @@
 
 set -u
 
-BIN="${1:-target/release/aura}"
+BIN="${1:-target/release/izar}"
 export DISPLAY="${DISPLAY:-:0}"
 
 skip() { printf 'SKIP: %s\n' "$1"; exit 77; }

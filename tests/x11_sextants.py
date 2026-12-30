@@ -22,7 +22,7 @@ def main():
                 raise RuntimeError(f"required graphics unavailable: {command}")
             print(f"SKIP: {command}")
             return 77
-    binary = str(Path(sys.argv[1] if len(sys.argv) > 1 else "target/release/aura").resolve())
+    binary = str(Path(sys.argv[1] if len(sys.argv) > 1 else "target/release/izar").resolve())
     names = [line.split() for line in (Path(__file__).parent / "campaign/sextant-cells.txt").read_text().splitlines() if not line.startswith("#")]
     assert len(names) == 60
     sizes = [9, 12, 17, 18, 23, 36] if os.environ.get("AURA_PROFILE") == "exhaustive" else [14, 18]
@@ -41,8 +41,8 @@ def main():
         try:
             def launch(label, size, data):
                 home = root / label
-                (home / "aura").mkdir(parents=True)
-                (home / "aura/config.toml").write_text(f'''[font]
+                (home / "izar").mkdir(parents=True)
+                (home / "izar/config.toml").write_text(f'''[font]
 family = "DejaVu Sans Mono"
 size = {size}
 letter_spacing = 1

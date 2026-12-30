@@ -1,10 +1,10 @@
 [Desktop Entry]
 Type=Application
-Name=AURA Terminal
+Name=IZAR Terminal
 GenericName=Terminal Emulator
 Comment=GPU-accelerated terminal emulator for Linux
-Exec=aura
-TryExec=aura
+Exec=izar
+TryExec=izar
 Terminal=false
 Categories=System;TerminalEmulator;
 Keywords=terminal;shell;vulkan;console;

@@ -39,19 +39,19 @@ is covered by `xterm-256color`.
 cargo build --release
 ```
 
-The `aura` binary lands at `target/release/aura`. Shaders are compiled at build
+The `aura` binary lands at `target/release/izar`. Shaders are compiled at build
 time and embedded in the binary; no runtime data files are needed.
 
 ## Run
 
 ```sh
-./target/release/aura
-aura --help
-aura --version
-aura --doctor
+./target/release/izar
+izar --help
+izar --version
+izar --doctor
 ```
 
-Configuration is optional. When `~/.config/aura/config.toml` is absent, the
+Configuration is optional. When `~/.config/izar/config.toml` is absent (a `~/.config/aura/config.toml` from before the rename is copied once), the
 documented defaults are used and the terminal is fully functional. An example
 configuration is provided in `example/config.toml`.
 
@@ -62,7 +62,7 @@ are errors. Fonts, colors, padding, cursor behavior, bindings and other runtime
 settings reload when the file or an import changes; an invalid edit keeps the
 active configuration. Ctrl+Shift+R retries a reload.
 
-Use `aura --print-config` for the documented example, `--config-file PATH` to
+Use `izar --print-config` for the documented example, `--config-file PATH` to
 select a file, and `--check-config` to validate it without opening X11. The
 [configuration guide](docs/CONFIGURATION.md) covers imports, custom bindings,
 shell arguments, child environment and reload behavior. `example/config.toml`
@@ -83,8 +83,8 @@ regression coverage and limits.
 ## Local install
 
 ```sh
-install -Dm755 target/release/aura /usr/local/bin/aura
-install -Dm644 aura.desktop /usr/share/applications/aura.desktop
+install -Dm755 target/release/izar /usr/local/bin/izar
+install -Dm644 aura.desktop /usr/share/applications/izar.desktop
 ```
 
 ## Key bindings
@@ -131,12 +131,12 @@ its focused shape after window-manager keyboard grabs.
 
 ```sh
 cargo test --locked   # Includes GPU readback assertions
-./tests/e2e_shell_smoke.sh target/release/aura
+./tests/e2e_shell_smoke.sh target/release/izar
 # Dedicated X11 display: checks resize/zoom geometry and pixel round trips.
-python3 tests/x11_resize.py target/release/aura
-python3 tests/x11_focus.py target/release/aura
-python3 tests/x11_typing.py target/release/aura
-python3 tests/x11_pointer_settings.py target/release/aura
+python3 tests/x11_resize.py target/release/izar
+python3 tests/x11_focus.py target/release/izar
+python3 tests/x11_typing.py target/release/izar
+python3 tests/x11_pointer_settings.py target/release/izar
 ```
 
 `cargo test` runs the GPU readback suite as part of the normal run. It prints a
@@ -160,7 +160,7 @@ a `Ctrl+C` when a skew is detected.
 ## Known limitations
 
 - **X11 only.** The window backend is X11; there is no Wayland frontend yet.
-  `aura --doctor` reports which displays are visible.
+  `izar --doctor` reports which displays are visible.
 - **No IME.** Composing text through an input method is not implemented, so
   CJK input relies on the input method's own commit path reaching the X
   keyboard events.
@@ -181,7 +181,7 @@ The X11 regression suite changes the keyboard map; run it on a dedicated
 virtual display:
 
 ```sh
-python3 tests/x11_daily_use.py target/release/aura
+python3 tests/x11_daily_use.py target/release/izar
 ```
 
 See [the reproducible test campaign](docs/TEST_CAMPAIGN.md) for seeded

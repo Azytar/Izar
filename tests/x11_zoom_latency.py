@@ -25,13 +25,13 @@ def main():
     if not font.exists():
         print("SKIP: controlled DejaVu font unavailable")
         return 77
-    binary = str(Path(sys.argv[1] if len(sys.argv) > 1 else "target/release/aura").resolve())
+    binary = str(Path(sys.argv[1] if len(sys.argv) > 1 else "target/release/izar").resolve())
     with tempfile.TemporaryDirectory(prefix="aura-zoom-latency-") as directory:
         root = Path(directory)
         for history in [0, 1_000, 10_000]:
             home = root / str(history)
-            (home / "aura").mkdir(parents=True)
-            (home / "aura/config.toml").write_text(f'''[font]
+            (home / "izar").mkdir(parents=True)
+            (home / "izar/config.toml").write_text(f'''[font]
 family = "{font}"
 size = 13
 [window]
