@@ -155,15 +155,15 @@ struct FaceData {
 
 /// Owns one primary face, three optional styles and bounded fallbacks, rasterizing each glyph
 /// key at most once. Cell metrics always come from the primary face; terminal
-/// semantics never depend on which face drew a glyph. Fallback faces load on
-/// the first primary miss so plain sessions never pay their cost.
+/// semantics never depend on which face drew a glyph. A primary miss loads
+/// fallback faces in order until one covers the requested text.
 pub struct Font {
     bytes: Vec<u8>,
     face_index: usize,
     primary_path: PathBuf,
     styles: [Option<FaceData>; 3],
     fallbacks: Vec<FaceData>,
-    fallbacks_loaded: bool,
+    fallbacks_discovered: bool,
     fallback_paths: Vec<PathBuf>,
     size: f32,
     metrics: CellMetrics,
@@ -244,7 +244,7 @@ impl Font {
             styles: faces::load_styles(&path),
             primary_path: path,
             fallbacks: Vec::new(),
-            fallbacks_loaded: false,
+            fallbacks_discovered: false,
             fallback_paths: Vec::new(),
             size,
             metrics,
@@ -353,13 +353,16 @@ impl Font {
 
     /// Configured families precede system fallbacks, with a fixed face budget.
     pub fn set_fallback_families(&mut self, families: &[String]) {
-        self.fallback_paths = families
-            .iter()
-            .take(MAX_FALLBACKS)
-            .filter_map(|family| Self::resolve_family_path(family))
-            .collect();
+        self.fallback_paths.clear();
+        for family in families.iter().take(MAX_FALLBACKS) {
+            if let Some(path) = Self::resolve_family_path(family)
+                && !self.fallback_paths.contains(&path)
+            {
+                self.fallback_paths.push(path);
+            }
+        }
         self.fallbacks.clear();
-        self.fallbacks_loaded = false;
+        self.fallbacks_discovered = false;
         self.invalidate_atlas();
     }
 
@@ -628,6 +631,31 @@ impl Font {
         FontRef::from_index(&face.bytes, face.index)
     }
 
+    // Append only: existing atlas keys use the position of each loaded face.
+    fn load_next_fallback(&mut self) -> bool {
+        if !self.fallbacks_discovered {
+            for paths in FALLBACK_CANDIDATES {
+                if let Some(path) = paths.iter().map(PathBuf::from).find(|path| path.is_file())
+                    && !self.fallback_paths.contains(&path)
+                {
+                    self.fallback_paths.push(path);
+                }
+            }
+            // Pop configured faces first, followed by system candidates.
+            self.fallback_paths.reverse();
+            self.fallbacks_discovered = true;
+        }
+        while let Some(path) = self.fallback_paths.pop() {
+            if let Ok(bytes) = fs::read(path)
+                && FontRef::from_index(&bytes, 0).is_some()
+            {
+                self.fallbacks.push(FaceData { bytes, index: 0 });
+                return true;
+            }
+        }
+        false
+    }
+
     // Select one face for the whole cluster. Mixing faces before shaping
     // breaks joining, combining marks, and emoji ligatures.
     fn resolve_text_face(&mut self, text: &str, bold: bool, italic: bool) -> u8 {
@@ -650,18 +678,18 @@ impl Font {
         if primary_covers && !emoji_presentation {
             return primary;
         }
-        if !self.fallbacks_loaded {
-            self.fallbacks = load_fallbacks(&self.fallback_paths);
-            self.fallbacks_loaded = true;
-        }
         let mut first = None;
-        for (position, fallback) in self.fallbacks.iter().enumerate() {
+        for position in 0..MAX_FALLBACKS {
+            if position == self.fallbacks.len() && !self.load_next_fallback() {
+                break;
+            }
+            let fallback = &self.fallbacks[position];
             if let Some(face) = FontRef::from_index(&fallback.bytes, fallback.index)
                 && faces::covers(face, text)
             {
                 let id = position as u8 + 1;
                 first.get_or_insert(id);
-                if emoji_presentation && faces::has_color(face) {
+                if !emoji_presentation || faces::has_color(face) {
                     return id;
                 }
             }
@@ -1190,32 +1218,6 @@ fn compute_metrics(bytes: &[u8], index: usize, size: f32) -> Option<CellMetrics>
         descent,
         line_gap,
     })
-}
-
-/// Loads existing fallback faces from well-known system paths, in priority
-/// order and bounded by `MAX_FALLBACKS`.
-fn load_fallbacks(configured: &[PathBuf]) -> Vec<FaceData> {
-    let mut faces = Vec::new();
-    let system = FALLBACK_CANDIDATES
-        .iter()
-        .filter_map(|paths| paths.iter().map(PathBuf::from).find(|path| path.is_file()));
-    let mut seen = Vec::new();
-    for candidate in configured.iter().cloned().chain(system) {
-        if faces.len() >= MAX_FALLBACKS {
-            break;
-        }
-        if seen.contains(&candidate) {
-            continue;
-        }
-        seen.push(candidate.clone());
-        let Ok(bytes) = fs::read(&candidate) else {
-            continue;
-        };
-        if FontRef::from_index(&bytes, 0).is_some() {
-            faces.push(FaceData { bytes, index: 0 });
-        }
-    }
-    faces
 }
 
 #[cfg(test)]
@@ -1757,6 +1759,31 @@ mod tests {
             Some(root.join("a/ExampleMono-Bold.ttf"))
         );
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_matching_fallback_defers_later_faces_and_keeps_its_id() {
+        let (Some(primary), Some(symbols)) = (
+            Font::resolve_family_path("Liberation Mono"),
+            Font::resolve_family_path("DejaVu Sans"),
+        ) else {
+            eprintln!("skipped: Liberation/DejaVu fallback fixtures unavailable");
+            return;
+        };
+        let mut font = Font::load(Some(&primary), 14.0).unwrap();
+        font.set_fallback_families(&[
+            symbols.to_string_lossy().into_owned(),
+            primary.to_string_lossy().into_owned(),
+        ]);
+        assert_eq!(font.resolve_text_face("↵", false, false), 1);
+        assert_eq!(font.fallback_count(), 1);
+        // A missing scalar exhausts the remaining candidates.
+        font.resolve_text_face("\u{10ffff}", false, false);
+        assert!(font.fallback_count() >= 2);
+        assert_eq!(font.resolve_text_face("↵", false, false), 1);
+        font.set_fallback_families(&[]);
+        assert_eq!(font.fallback_count(), 0);
+        assert!(!font.fallbacks_discovered);
     }
 
     #[test]
