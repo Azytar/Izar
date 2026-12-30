@@ -506,13 +506,22 @@ impl Grid {
 
     /// Sets the cursor, clamping each coordinate to the visible grid.
     pub fn set_cursor(&mut self, column: usize, row: usize) {
-        let old_row = self.cursor.row;
+        self.position_cursor(column, row, true);
+    }
+
+    pub(crate) fn position_cursor(&mut self, column: usize, row: usize, visible: bool) {
+        let old = self.cursor;
         self.cursor = Cursor {
             column: column.min(self.width - 1),
             row: row.min(self.height - 1),
         };
-        self.row_mut(old_row).expect("stored cursor row").dirty = true;
-        if self.cursor.row != old_row {
+        // Hiding and showing the cursor invalidate their own rows. Moving
+        // between those events changes DSR replies, but cannot change pixels.
+        if !visible || self.cursor == old {
+            return;
+        }
+        self.row_mut(old.row).expect("stored cursor row").dirty = true;
+        if self.cursor.row != old.row {
             self.row_mut(self.cursor.row)
                 .expect("clamped cursor row")
                 .dirty = true;
@@ -520,23 +529,10 @@ impl Grid {
     }
 
     pub fn move_cursor(&mut self, columns: isize, rows: isize) {
-        let old_row = self.cursor.row;
-        self.cursor.column = self
-            .cursor
-            .column
-            .saturating_add_signed(columns)
-            .min(self.width - 1);
-        self.cursor.row = self
-            .cursor
-            .row
-            .saturating_add_signed(rows)
-            .min(self.height - 1);
-        self.row_mut(old_row).expect("stored cursor row").dirty = true;
-        if self.cursor.row != old_row {
-            self.row_mut(self.cursor.row)
-                .expect("clamped cursor row")
-                .dirty = true;
-        }
+        self.set_cursor(
+            self.cursor.column.saturating_add_signed(columns),
+            self.cursor.row.saturating_add_signed(rows),
+        );
     }
 
     /// Maps a visible row to its physical row in the circular allocation.

@@ -1352,7 +1352,9 @@ impl Terminal {
 
     fn set_cursor(&mut self, column: usize, row: usize) {
         self.pending_wrap = false;
-        self.grid.active_mut().set_cursor(column, row);
+        self.grid
+            .active_mut()
+            .position_cursor(column, row, self.modes.cursor_visible);
     }
 
     fn position(&mut self, column: usize, row: usize) {
@@ -1585,9 +1587,7 @@ impl Terminal {
     }
 
     fn restore_cursor(&mut self, saved: SavedCursor) {
-        self.grid
-            .active_mut()
-            .set_cursor(saved.cursor.column, saved.cursor.row);
+        self.set_cursor(saved.cursor.column, saved.cursor.row);
         self.rendition = saved.rendition;
         self.pending_wrap = saved.pending_wrap;
     }
@@ -1820,6 +1820,22 @@ mod tests {
         } else {
             terminal.dispatch(event, replies);
         }
+    }
+
+    #[test]
+    fn hidden_cursor_motion_updates_reports_without_scheduling_frames() {
+        let mut term = terminal(8, 3);
+        term.take_dirty_rows();
+        term.process(b"\x1b[H");
+        assert!(!term.active_grid().has_dirty_rows());
+        term.process(b"\x1b[?25l");
+        assert_eq!(term.take_dirty_rows(), [0]);
+        assert_eq!(term.process(b"\x1b[3;5H\x1b[6n"), b"\x1b[3;5R");
+        assert!(!term.active_grid().has_dirty_rows());
+        term.process(b"X\x1b[2;1H");
+        assert_eq!(term.take_dirty_rows(), [2]);
+        term.process(b"\x1b[?25h");
+        assert_eq!(term.take_dirty_rows(), [1]);
     }
 
     #[test]
