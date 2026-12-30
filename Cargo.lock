@@ -188,6 +188,7 @@ version = "0.1.0"
 dependencies = [
  "izar-text",
  "proptest",
+ "simdutf8",
  "unicode-segmentation",
  "unicode-width",
 ]
@@ -459,6 +460,12 @@ checksum = "6662b5879511e06e8999a8a235d848113e942c9124f211511b16466ee2995f26"
 dependencies = [
  "serde_core",
 ]
+
+[[package]]
+name = "simdutf8"
+version = "0.1.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e3a9fe34e3e7a50316060351f37187a3f546bce95496156754b601a5fa71b76e"
 
 [[package]]
 name = "skrifa"

@@ -157,6 +157,8 @@ impl Parser {
     pub(crate) fn feed_spans<'a>(&mut self, bytes: &'a [u8], mut emit: impl FnMut(Input<'a>)) {
         let mut offset = 0;
         let mut printable_end = 0;
+        let mut valid_start = 0;
+        let mut valid = "";
         while offset < bytes.len() {
             if self.state == State::Ground
                 && self.utf8_len == 0
@@ -171,12 +173,21 @@ impl Parser {
                 if printable_end <= offset {
                     printable_end = offset + printable_prefix::<false>(&bytes[offset..]);
                 }
-                let candidate = &bytes[offset..printable_end];
-                let text = match std::str::from_utf8(candidate) {
-                    Ok(text) => text,
-                    Err(error) => std::str::from_utf8(&candidate[..error.valid_up_to()])
-                        .expect("validated UTF-8 prefix"),
-                };
+                // Reuse validation across line breaks and escape sequences.
+                // A malformed or incomplete scalar stays with advance_byte.
+                if offset >= valid_start + valid.len() {
+                    valid_start = offset;
+                    let rest = &bytes[offset..];
+                    valid = match simdutf8::compat::from_utf8(rest) {
+                        Ok(text) => text,
+                        Err(error) => simdutf8::basic::from_utf8(&rest[..error.valid_up_to()])
+                            .expect("validated UTF-8 prefix"),
+                    };
+                }
+                // The current lead byte and any following ASCII control are
+                // both scalar boundaries in the validated prefix.
+                let end = (printable_end - valid_start).min(valid.len());
+                let text = &valid[offset - valid_start..end];
                 if !text.is_empty() {
                     emit(Input::Text(text));
                     offset += text.len();
@@ -832,6 +843,31 @@ mod tests {
         let mut events = Vec::new();
         parser.feed(input, |event| events.push(event));
         events
+    }
+
+    #[test]
+    fn validated_runs_match_bytewise_parsing_at_vector_boundaries() {
+        for prefix in [0, 1, 29, 30, 31, 32, 61, 62, 63, 64, 125, 126, 127, 128] {
+            let mut bytes = format!("é{}", "x".repeat(prefix)).into_bytes();
+            bytes.extend_from_slice("界👩‍💻\r\n\x1b[31mλ\x1b[0m".repeat(12).as_bytes());
+            bytes.extend_from_slice(b"\xf0\x9f\x1b[2J\xc0\xaf\xed\xa0\x80\xf4\x90\x80\x80");
+            bytes.extend_from_slice("漢字\x1b]2;Título\x07e\u{301}".as_bytes());
+            bytes.extend_from_slice(b"\xe2\x82");
+            for size in [31, 63, 64, 65, 127, 128, 129, bytes.len()] {
+                let mut bulk = Parser::new();
+                let mut scalar = Parser::new();
+                for chunk in bytes.chunks(size) {
+                    let mut actual = Vec::new();
+                    let mut expected = Vec::new();
+                    bulk.feed(chunk, |event| actual.push(event));
+                    for byte in chunk {
+                        scalar.feed(std::slice::from_ref(byte), |event| expected.push(event));
+                    }
+                    assert_eq!(actual, expected, "prefix={prefix}, chunk={size}");
+                    assert_eq!(bulk, scalar, "prefix={prefix}, chunk={size}");
+                }
+            }
+        }
     }
 
     #[test]
