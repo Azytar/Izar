@@ -114,6 +114,10 @@ per commit.
 
 ### Fixed
 
+- Scrolling back keeps the same lines in view as full history rolls over or
+  the history limit shrinks. Looking up lines above the viewport no longer
+  underflows in debug builds.
+
 - Vulkan synchronization validation found two latent defects: the text shader's
   `DemoteToHelperInvocation` capability was used without enabling the matching
   device feature, and the acquired-image layout transition did not depend on

@@ -576,7 +576,7 @@ impl Grid {
         let total = self.scrollback.len() + self.height;
         let end = total.saturating_sub(self.viewport_offset);
         let start = end.saturating_sub(self.height);
-        (index >= start && index < end).then_some(index - start)
+        (start..end).contains(&index).then(|| index - start)
     }
 
     pub const fn viewport_offset(&self) -> usize {
@@ -600,7 +600,6 @@ impl Grid {
         while self.scrollback.len() > limit {
             self.scrollback.pop_front();
             self.first_line += 1;
-            self.viewport_offset = self.viewport_offset.saturating_sub(1);
         }
         self.set_viewport_offset(self.viewport_offset);
     }
@@ -635,7 +634,6 @@ impl Grid {
             }
             let replacement = if self.scrollback.len() == self.scrollback_limit {
                 self.first_line += 1;
-                self.viewport_offset = self.viewport_offset.saturating_sub(1);
                 self.scrollback.pop_front().expect("full nonempty history")
             } else {
                 Row::new(self.width)
@@ -646,6 +644,8 @@ impl Grid {
             let retained = std::mem::replace(&mut self.rows[physical], replacement);
             self.scrollback.push_back(retained);
         }
+        // The offset is relative to the live screen. Eviction changes the
+        // oldest reachable line, not the distance to a retained anchor.
         if self.viewport_offset != 0 {
             self.viewport_offset = (self.viewport_offset + amount).min(self.scrollback.len());
         }
@@ -2027,6 +2027,48 @@ impl TerminalGrid {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn scrolled_view_tracks_its_line_until_eviction() {
+        let mut grid = Grid::new(4, 2).unwrap();
+        grid.set_scrollback_limit(4);
+        grid.scroll_up_recording(2);
+        grid.scroll_up_recording(2);
+        grid.set_viewport_offset(1);
+        assert_eq!(grid.viewport_line(0), Some(3));
+        grid.scroll_up_recording(1);
+        assert_eq!(grid.viewport_line(0), Some(3));
+        grid.scroll_up_recording(2);
+        assert_eq!(grid.viewport_line(0), Some(3));
+        grid.scroll_up_recording(1);
+        assert_eq!(grid.viewport_line(0), Some(4));
+        grid.set_viewport_offset(0);
+        grid.scroll_up_recording(1);
+        assert_eq!(grid.viewport_offset(), 0);
+    }
+
+    #[test]
+    fn scrolled_view_clamps_only_when_trimming_past_its_anchor() {
+        let mut grid = Grid::new(4, 2).unwrap();
+        grid.scroll_up_recording(2);
+        grid.scroll_up_recording(2);
+        grid.set_viewport_offset(2);
+        grid.set_scrollback_limit(3);
+        assert_eq!(grid.viewport_line(0), Some(2));
+        grid.set_scrollback_limit(1);
+        assert_eq!(grid.viewport_line(0), Some(3));
+    }
+
+    #[test]
+    fn scrolled_view_excludes_lines_on_both_sides() {
+        let mut grid = Grid::new(4, 2).unwrap();
+        grid.scroll_up_recording(2);
+        grid.set_viewport_offset(1);
+        assert_eq!(grid.line_viewport(0), None);
+        assert_eq!(grid.line_viewport(1), Some(0));
+        assert_eq!(grid.line_viewport(2), Some(1));
+        assert_eq!(grid.line_viewport(3), None);
+    }
+
+    #[test]
     fn recording_scroll_moves_rows_and_matches_cloning_reference() {
         for limit in [0, 1, 2, 4, 16] {
             for amount in 0..=5 {
@@ -2045,6 +2087,7 @@ mod tests {
                     }
                     grid.set_viewport_offset(round as usize);
                     let retained = grid.row(0).unwrap().cells.as_ptr();
+                    let anchor = grid.viewport_line(0).unwrap();
                     let mut expected = grid.clone();
                     let count = amount.min(expected.height);
                     for row in 0..count {
@@ -2054,12 +2097,12 @@ mod tests {
                         if expected.scrollback.len() > limit {
                             expected.scrollback.pop_front();
                             expected.first_line += 1;
-                            expected.viewport_offset = expected.viewport_offset.saturating_sub(1);
                         }
                     }
                     if expected.viewport_offset != 0 {
+                        let live = expected.first_line + expected.scrollback.len() as u64;
                         expected.viewport_offset =
-                            (expected.viewport_offset + count).min(expected.scrollback.len());
+                            (live - anchor.max(expected.first_line)) as usize;
                     }
                     expected.scroll_up(0, 3, count);
                     grid.scroll_up_recording(amount);
