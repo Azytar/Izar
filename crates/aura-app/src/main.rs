@@ -819,7 +819,11 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
                         last_winsize,
                         &mut last_host_properties,
                     );
-                    for _ in 0..16 {
+                    // A larger cap keeps the pts from backpressuring the
+                    // writer between frames (HN-EXP-006: +40% ingest under a
+                    // corpus flood); X11 and render are still serviced after
+                    // this bounded drain.
+                    for _ in 0..64 {
                         match pty.read(&mut buffer) {
                             Ok(0) => break,
                             Ok(length) => {
