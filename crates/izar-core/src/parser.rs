@@ -100,6 +100,37 @@ pub(crate) enum Input<'a> {
     Event(Event),
 }
 
+/// Count bytes up to a C0 control, DEL or (for ASCII spans) a high byte.
+/// UTF-8 validity is checked separately before emitting a text span.
+#[inline]
+fn printable_prefix<const ASCII_ONLY: bool>(bytes: &[u8]) -> usize {
+    const HIGH: u64 = 0x8080_8080_8080_8080;
+    let mut offset = 0;
+    while let Some(chunk) = bytes[offset..].first_chunk::<8>() {
+        let word = u64::from_le_bytes(*chunk);
+        // Masking to seven bits prevents carries between lanes. Adding
+        // 0x60 sets bit 7 at 0x20 and above, adding 1 sets it only at DEL.
+        let low = word & !HIGH;
+        let control = !(low + 0x6060_6060_6060_6060) | (low + 0x0101_0101_0101_0101);
+        let stop = if ASCII_ONLY {
+            control | word
+        } else {
+            control & !word
+        } & HIGH;
+        if stop != 0 {
+            return offset + stop.trailing_zeros() as usize / 8;
+        }
+        offset += 8;
+    }
+    while let Some(&byte) = bytes.get(offset) {
+        if byte < 0x20 || byte == 0x7f || (ASCII_ONLY && !byte.is_ascii()) {
+            break;
+        }
+        offset += 1;
+    }
+    offset
+}
+
 impl Parser {
     pub fn new() -> Self {
         Self::default()
@@ -132,21 +163,13 @@ impl Parser {
                 && (0x20..=0x7e).contains(&bytes[offset])
             {
                 let start = offset;
-                while offset < bytes.len() && (0x20..=0x7e).contains(&bytes[offset]) {
-                    offset += 1;
-                }
+                offset += printable_prefix::<true>(&bytes[offset..]);
                 emit(Input::Ascii(&bytes[start..offset]));
                 continue;
             }
             if self.state == State::Ground && self.utf8_len == 0 && bytes[offset] >= 0xc2 {
                 if printable_end <= offset {
-                    printable_end = offset;
-                    while printable_end < bytes.len()
-                        && bytes[printable_end] >= 0x20
-                        && bytes[printable_end] != 0x7f
-                    {
-                        printable_end += 1;
-                    }
+                    printable_end = offset + printable_prefix::<false>(&bytes[offset..]);
                 }
                 let candidate = &bytes[offset..printable_end];
                 let text = match std::str::from_utf8(candidate) {
@@ -639,6 +662,31 @@ mod tests {
                         assert_eq!(observed, expected, "digits={digits}, chunk={size}");
                         assert_eq!(actual, reference, "digits={digits}, chunk={size}");
                     }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn printable_prefix_matches_scalar_boundaries_in_every_lane_and_tail() {
+        for len in 1..=24 {
+            for pos in 0..len {
+                for byte in 0..=u8::MAX {
+                    let mut input = [b'x'; 24];
+                    input[pos] = byte;
+                    let bytes = &input[..len];
+                    let ascii = if (0x20..=0x7e).contains(&byte) {
+                        len
+                    } else {
+                        pos
+                    };
+                    assert_eq!(printable_prefix::<true>(bytes), ascii);
+                    let text = if byte == 0x7f || byte < 0x20 {
+                        pos
+                    } else {
+                        len
+                    };
+                    assert_eq!(printable_prefix::<false>(bytes), text);
                 }
             }
         }
