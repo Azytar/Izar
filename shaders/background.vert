@@ -5,12 +5,12 @@ layout(push_constant) uniform Grid { uint cols; uint rows; float cell_width; flo
 layout(location = 0) flat out uvec4 cell_colors_flags;
 layout(location = 1) flat out vec2 cell_origin;
 layout(location = 2) flat out uint is_cursor_cell;
+layout(location = 3) flat out uint cell_index;
 void main() {
-    if (grid.background_dense != 0u) {
-        const vec2 corners[4] = vec2[](vec2(-1,-1), vec2(1,-1), vec2(-1,1), vec2(1,1));
-        gl_Position = vec4(corners[gl_VertexIndex], 0.0, 1.0);
-        return;
-    }
+    // Dense shading covers most of the grid, so it draws one quad per cell and
+    // carries the cell's shading inputs as flat attributes. The fragment then
+    // needs no per-fragment cell identification (no divide, no cell load).
+    bool dense = grid.background_dense != 0u;
     uint index = gl_InstanceIndex;
     Cell cell = cells[index];
     uint fg = cell.fg;
@@ -19,14 +19,21 @@ void main() {
     if ((cell.flags & 128u) != 0u) fg = (fg & 0x00fefefeu) >> 1u;
     if (grid.selection_start != 0xffffffffu && index >= grid.selection_start && index <= grid.selection_end) bg = grid.selection_color;
     is_cursor_cell = uint(grid.cursor_visible != 0u && index == grid.cursor);
+    cell_index = index;
     cell_colors_flags = uvec4(fg, bg, cell.flags, cell.underline_color);
     vec2 cell_position = vec2(index % grid.cols, index / grid.cols);
     cell_origin = vec2(grid.padding_x, grid.padding_y) + cell_position * vec2(grid.cell_width, grid.cell_height);
+    vec2 corners[4] = vec2[](vec2(0,0), vec2(1,0), vec2(0,1), vec2(1,1));
+    if (dense) {
+        vec2 position = cell_position + corners[gl_VertexIndex];
+        gl_Position = vec4(position.x * 2.0 / float(grid.cols) - 1.0,
+                           position.y * 2.0 / float(grid.rows) - 1.0, 0.0, 1.0);
+        return;
+    }
     // The attachment clear already covers plain default cells. Degenerate
     // quads avoid their fragment work even when another cell needs decoration.
     bool decorated = (cell_colors_flags.z & 256u) == 0u && (cell_colors_flags.z & 48u) != 0u;
     bool visible = bg != grid.background_color || decorated || is_cursor_cell != 0u;
-    vec2 corners[4] = vec2[](vec2(0,0), vec2(1,0), vec2(0,1), vec2(1,1));
     vec2 position = cell_position + (visible ? corners[gl_VertexIndex] : vec2(0));
     gl_Position = vec4(position.x * 2.0 / float(grid.cols) - 1.0,
                        position.y * 2.0 / float(grid.rows) - 1.0, 0.0, 1.0);

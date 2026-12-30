@@ -72,7 +72,10 @@ fn main() {
     println!(
         "bg_flat_ab: {WIDTH}x{HEIGHT}, {cols}x{rows} cells, font {FONT_SIZE}px, p50 gpu_render"
     );
-    for painted in [25usize, 100] {
+    // The production heuristic switches to dense above 25% coverage. Below
+    // it, a flat renderer still forces dense shading, which shows what the
+    // flat path would cost if it were selected earlier.
+    for painted in [0usize, 1, 5, 10, 15, 20, 25, 30, 40, 50, 75, 100] {
         let mut terminals: Vec<Terminal> = ["prod", "flat"]
             .iter()
             .map(|_| {
@@ -85,7 +88,7 @@ fn main() {
         base.enable_gpu_profiling().unwrap();
         let mut flat = OffscreenRenderer::new(WIDTH, HEIGHT).unwrap();
         flat.enable_gpu_profiling().unwrap();
-        flat.set_dense_background_experiment(true).unwrap();
+        flat.set_dense_background_experiment(true, true).unwrap();
 
         let base_pixels = base.render(&mut terminals[0], &mut font).unwrap();
         let flat_pixels = flat.render(&mut terminals[1], &mut font).unwrap();
@@ -99,7 +102,7 @@ fn main() {
         let base_time = timed(&mut base, &mut terminals[0], &mut font);
         let flat_time = timed(&mut flat, &mut terminals[1], &mut font);
         println!(
-            "B{painted:>3}% painted  differing_pixels={differing:>6}  production={:>8.1} us  flat={:>8.1} us",
+            "B{painted:>3}% painted  production={:>8.1} us  flat(dense)={:>8.1} us  differing={differing}",
             base_time.unwrap_or(f64::NAN) / 1e3,
             flat_time.unwrap_or(f64::NAN) / 1e3,
         );

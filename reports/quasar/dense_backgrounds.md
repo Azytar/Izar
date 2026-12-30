@@ -52,12 +52,42 @@ pipeline not being destroyed in `Drop`; fixed).
 The experiment confirms the cost model: dense shading is dominated by
 per-fragment cell identification, not by fill rate.
 
-## Open
+## Certification
 
-- Sparse instancing at 10% (320 us) is still cheaper than the flat dense
-  path at the same coverage would be; the production threshold is a
-  heuristic that the matrix shows is roughly right for 10% but leaves a
-  gap just above 25%.
-- Not yet integrated into the production renderer; the reference path is
-  retained as required until a replacement is certified with the full
-  boundary tests.
+`crates/aura-render/tests/dense_equivalence.rs`: production vs forced-dense
+readbacks for 12 content types (uniform, random, checker, horizontal and
+vertical runs, sparse, truecolor, transparent, selection, cursor, Unicode,
+inverse) x 2 font sizes x 3 padding/spacing configurations, plus grid
+resize, damage and padding changes. Zero differing pixels on every
+channel including alpha. The same suite passes under Khronos validation
+with core and synchronization validation (no errors, no SYNC- hazards).
+The pre-existing boundary test (`dense_and_sparse_backgrounds_agree...`)
+is untouched and still passes.
+
+## Crossover (step C)
+
+Forced-dense flat shading costs 1263 us even at 0% coverage (it shades
+every cell), while sparse instancing scales with painted cells:
+
+| painted | sparse (production below 25%) | flat dense |
+| ---: | ---: | ---: |
+| 0% | 93 us | 1263 us |
+| 10% | 319 us | 1315 us |
+| 20% | 542 us | 1375 us |
+| 25% | 1414 us (dense) | 1414 us |
+| 100% | 2022 us | 2022 us |
+
+The crossover is around 22-23% painted cells: sparse and flat dense are
+equal there. The existing 25% threshold is therefore within ~2 points of
+optimal and is kept unchanged (a simple threshold, no runtime optimizer).
+Contiguous runs are the sparse path's best case and were already
+favoured; fragmented backgrounds switch at the same point.
+
+## Integrated
+
+Production dense shading now draws one quad per cell with flat cell
+attributes (`shaders/background.{vert,frag}`); the per-fragment divide and
+cell-buffer load are gone from both modes. Measured after integration:
+dense 1422 us (25%) to 2028 us (100%), sparse unchanged. The separate
+experiment pipeline was removed; the `set_dense_background_experiment`
+switch now only forces dense shading for the crossover measurement.

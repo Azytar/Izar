@@ -217,8 +217,6 @@ struct FrameDraw<'a> {
     damage: Option<vk::Rect2D>,
     /// Layout the target is already in, so a partial update preserves pixels.
     old_layout: vk::ImageLayout,
-    /// Dense background is drawn as one quad per cell (experimental path).
-    dense_per_cell: bool,
 }
 
 /// How frames are handed to the presentation engine.
@@ -581,8 +579,8 @@ pub struct OffscreenRenderer {
     target_valid: bool,
     /// Experimental flat-attribute dense background pipeline (QUASAR Q4).
     /// None unless enabled; production rendering never selects it.
-    dense_experiment: Option<vk::Pipeline>,
     dense_experiment_enabled: bool,
+    dense_experiment_force: bool,
 }
 
 impl OffscreenRenderer {
@@ -715,31 +713,25 @@ impl OffscreenRenderer {
             gpu_profile: None,
             damage: None,
             target_valid: false,
-            dense_experiment: None,
             dense_experiment_enabled: false,
+            dense_experiment_force: false,
         })
     }
 
-    /// Selects the experimental flat-attribute dense background path.
+    /// Selects the experimental dense background path.
     ///
-    /// This is a QUASAR measurement facility, not a production setting: when
-    /// enabled and the frame would use the dense background path, one quad
-    /// per cell carries the cell's shading inputs as flat attributes instead
-    /// of the fragment dividing its coordinate and loading the cell buffer.
-    /// Pixels are equivalent by construction; callers compare readbacks.
-    pub fn set_dense_background_experiment(&mut self, enabled: bool) -> Result<(), String> {
-        if enabled && self.dense_experiment.is_none() {
-            let pipeline = create_pipeline(
-                &self.device,
-                self.pipeline_layout,
-                vk::Format::R8G8B8A8_UNORM,
-                include_bytes!(concat!(env!("OUT_DIR"), "/bg_flat.vert.spv")),
-                include_bytes!(concat!(env!("OUT_DIR"), "/bg_flat.frag.spv")),
-                false,
-            )?;
-            self.dense_experiment = Some(pipeline);
-        }
+    /// This is a QUASAR measurement facility, not a production setting: the
+    /// production renderer already selects between sparse and dense shading.
+    /// With `force_dense` the dense shading is also used below the production
+    /// coverage threshold, which is how the sparse/dense crossover is
+    /// measured for both strategies.
+    pub fn set_dense_background_experiment(
+        &mut self,
+        enabled: bool,
+        force_dense: bool,
+    ) -> Result<(), String> {
         self.dense_experiment_enabled = enabled;
+        self.dense_experiment_force = force_dense;
         Ok(())
     }
 
@@ -1075,8 +1067,17 @@ impl OffscreenRenderer {
         let draw_background = background_mode(&cells, &push, background_color);
         push.background_dense = u32::from(draw_background == Some(BackgroundMode::Dense));
         let experimental_dense = self.dense_experiment_enabled
-            && draw_background == Some(BackgroundMode::Dense)
-            && self.dense_experiment.is_some();
+            && (draw_background.is_some() || self.dense_experiment_force);
+        if experimental_dense {
+            push.background_dense = 1;
+        }
+        // Forcing dense shading means drawing backgrounds even when the
+        // heuristic would have skipped them entirely.
+        let draw_background = if experimental_dense && draw_background.is_none() {
+            Some(BackgroundMode::Dense)
+        } else {
+            draw_background
+        };
         // A partial update must load the previous contents; the first frame
         // has nothing valid to preserve and always clears.
         let damage = self.target_valid.then_some(self.damage).flatten();
@@ -1091,11 +1092,7 @@ impl OffscreenRenderer {
             &FrameDraw {
                 image: self.target,
                 view: self.target_view,
-                background: if experimental_dense {
-                    self.dense_experiment.expect("checked above")
-                } else {
-                    self.background_pipeline
-                },
+                background: self.background_pipeline,
                 text: self.text_pipeline,
                 layout: self.pipeline_layout,
                 push,
@@ -1108,7 +1105,6 @@ impl OffscreenRenderer {
                 timestamps: self.gpu.as_ref().map(|gpu| (gpu, 0)),
                 damage,
                 old_layout,
-                dense_per_cell: experimental_dense,
             },
         )?;
         unsafe { self.device.reset_fences(&[frame.fence]) }
@@ -1711,7 +1707,6 @@ impl Renderer {
                 timestamps: self.gpu.as_ref().map(|gpu| (gpu, frame_index)),
                 damage,
                 old_layout,
-                dense_per_cell: false,
             },
         )?;
         self.damage_journal.drawn(image_index as usize);
@@ -2308,9 +2303,6 @@ impl Drop for OffscreenRenderer {
             let _ = self.device.device_wait_idle();
             if let Some(gpu) = &self.gpu {
                 gpu.destroy(&self.device);
-            }
-            if let Some(pipeline) = self.dense_experiment.take() {
-                self.device.destroy_pipeline(pipeline, None);
             }
             for frame in self.frames.drain(..) {
                 destroy_buffer(&self.device, &frame.cells);
@@ -3472,7 +3464,6 @@ fn record_frame(device: &Device, frame: &Frame, draw: &FrameDraw) -> Result<(), 
         timestamps,
         damage,
         old_layout,
-        dense_per_cell,
     } = draw;
     unsafe { device.reset_command_buffer(frame.command, vk::CommandBufferResetFlags::empty()) }
         .map_err(vk_error("reset frame command buffer"))?;
@@ -3595,14 +3586,13 @@ fn record_frame(device: &Device, frame: &Frame, draw: &FrameDraw) -> Result<(), 
             0,
             bytemuck::bytes_of(push),
         );
-        if let Some(mode) = draw_background {
+        if draw_background.is_some() {
             device.cmd_bind_pipeline(frame.command, vk::PipelineBindPoint::GRAPHICS, *background);
-            let count = if *mode == BackgroundMode::Dense && !*dense_per_cell {
-                1
-            } else {
-                *instances
-            };
-            device.cmd_draw(frame.command, 4, count, 0, 0);
+            // Dense shading draws one quad per cell (flat attributes);
+            // sparse shading draws one quad per visible cell. Both use the
+            // full instance count: the vertex shader degenerates invisible
+            // sparse quads so they cost no fragments.
+            device.cmd_draw(frame.command, 4, *instances, 0, 0);
         }
         device.cmd_bind_pipeline(frame.command, vk::PipelineBindPoint::GRAPHICS, *text);
         device.cmd_draw(frame.command, 4, *instances, 0, 0);

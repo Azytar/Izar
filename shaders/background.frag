@@ -3,54 +3,36 @@ layout(location = 0) out vec4 color;
 layout(location = 0) flat in uvec4 cell_colors_flags;
 layout(location = 1) flat in vec2 cell_origin;
 layout(location = 2) flat in uint is_cursor_cell;
+layout(location = 3) flat in uint cell_index;
 // All shader stages share the complete Rust PushGrid layout.
 layout(push_constant) uniform Grid { uint cols; uint rows; float cell_width; float cell_height; float ascent; int offset_x; int offset_y; uint cursor; uint cursor_visible; uint selection_start; uint selection_end; uint cursor_style; uint selection_color; uint padding_x; uint padding_y; uint cursor_color; uint background_color; uint background_dense; } grid;
 vec4 unpack_color(uint c) { return vec4(float(c & 255u), float((c >> 8) & 255u), float((c >> 16) & 255u), 255.0) / 255.0; }
-struct Cell { uint glyph; uint fg; uint bg; uint flags; uint underline_color; };
-layout(set = 0, binding = 1, std430) readonly buffer Cells { Cell cells[]; };
 void main() {
-    uint fg, bg, flags, stored_underline;
-    bool is_cursor;
-    float local_x, local_y;
-    if (grid.background_dense != 0u) {
-        uvec2 p = uvec2(gl_FragCoord.xy - vec2(grid.padding_x, grid.padding_y));
-        // Cell extents are always integral (u32 metrics + i32 spacing, clamped
-        // to >= 1). Integer division keeps cell boundaries exact on drivers
-        // whose float division rounds n/n just below 1.0.
-        uint col = min(p.x / max(uint(grid.cell_width), 1u), grid.cols - 1u);
-        uint row = min(p.y / max(uint(grid.cell_height), 1u), grid.rows - 1u);
-        uint index = row * grid.cols + col;
-        Cell cell = cells[index];
-        fg = cell.fg;
-        bg = cell.bg;
-        if ((cell.flags & 64u) != 0u) { uint swap = fg; fg = bg; bg = swap; }
-        flags = cell.flags;
-        bool selected = grid.selection_start != 0xffffffffu && index >= grid.selection_start && index <= grid.selection_end;
-        if (selected) bg = grid.selection_color;
-        is_cursor = grid.cursor_visible != 0u && index == grid.cursor;
-        // Most cells of a dense screen are plain: no decoration, no cursor.
-        // Their fragment only outputs the cell background, so leave before the
-        // per-fragment decoration and cursor arithmetic. The visible result
-        // is identical to falling through (fg is only read by decorations and
-        // the dim flag only darkens fg).
-        bool decorated = (flags & 256u) == 0u && (flags & 48u) != 0u;
-        if (!decorated && !selected && !is_cursor) {
-            color = unpack_color(bg);
-            return;
-        }
-        if ((flags & 128u) != 0u) fg = (fg & 0x00fefefeu) >> 1u;
-        stored_underline = cell.underline_color;
-        local_y = float(p.y) - float(row) * grid.cell_height;
-        local_x = float(p.x) - float(col) * grid.cell_width;
-    } else {
-        fg = cell_colors_flags.x;
-        bg = cell_colors_flags.y;
-        flags = cell_colors_flags.z;
-        stored_underline = cell_colors_flags.w;
-        is_cursor = is_cursor_cell != 0u;
-        local_y = floor(gl_FragCoord.y) - cell_origin.y;
-        local_x = floor(gl_FragCoord.x) - cell_origin.x;
+    uint fg = cell_colors_flags.x;
+    uint bg = cell_colors_flags.y;
+    uint flags = cell_colors_flags.z;
+    uint stored_underline = cell_colors_flags.w;
+    bool is_cursor = is_cursor_cell != 0u;
+    float local_y = floor(gl_FragCoord.y) - cell_origin.y;
+    float local_x = floor(gl_FragCoord.x) - cell_origin.x;
+    // The vertex stage resolves the cell for both modes: one quad per cell in
+    // dense shading, visible cells only in sparse shading. Re-applying the
+    // selection here is a no-op; it keeps the shading identical to the
+    // pre-flat dense path, where selection was resolved per fragment.
+    uint index = cell_index;
+    bool selected = grid.selection_start != 0xffffffffu && index >= grid.selection_start && index <= grid.selection_end;
+    if (selected) bg = grid.selection_color;
+    // Most cells of a dense screen are plain: no decoration, no cursor.
+    // Their fragment only outputs the cell background, so leave before the
+    // per-fragment decoration and cursor arithmetic. The visible result
+    // is identical to falling through (fg is only read by decorations and
+    // the dim flag only darkens fg).
+    bool decorated = (flags & 256u) == 0u && (flags & 48u) != 0u;
+    if (!decorated && !selected && !is_cursor) {
+        color = unpack_color(bg);
+        return;
     }
+    if ((flags & 128u) != 0u) fg = (fg & 0x00fefefeu) >> 1u;
     uint ch = uint(grid.cell_height);
     // Mirrors underline_rows/strikethrough_rows/cursor_span in the renderer:
     // one decoration row per 16 cell rows, at least one; thin cursors are double.
