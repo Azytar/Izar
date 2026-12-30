@@ -120,6 +120,9 @@ per commit.
 
 ### Fixed
 
+- Vulkan presentation now uses a separate X11 connection to prevent delayed
+  keyboard input after pauses. Typing with a hidden cursor leaves its timer
+  disarmed, and invisible cursor movement no longer requests a frame.
 - Resizing to one column keeps a wide character’s hyperlink on its replacement glyph.
 - Scrolling back keeps the same lines in view as full history rolls over or
   the history limit shrinks. Looking up lines above the viewport no longer

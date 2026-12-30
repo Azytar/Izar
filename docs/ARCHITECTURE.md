@@ -119,33 +119,40 @@ TOML discovery, validation, and geometry.
 
 ### `izar-app`
 
-The binary. Owns the X11 connection, the epoll loop, the PTY pump, keyboard
-and mouse translation, and the clipboard. This is where IZAR is allowed to
-depend on everything.
+The binary owns the X11 connections, the epoll loop, the PTY pump, keyboard
+and mouse translation, and the clipboard.
 
 ## Event loop
 
-One `epoll` with three sources:
+The application registers the following sources with one epoll instance.
 
 | Token | Source | Effect |
 | --- | --- | --- |
-| 1 | X11 connection | key, button, motion, configure, expose, selection, client message |
-| 2 | PTY master | read to exhaustion, feed the terminal, write any replies back |
-| 3 | `timerfd`, 500 ms | cursor blink phase change |
+| 1 | X11 event connection | Key, button, motion, configure, expose, selection and client events |
+| 2 | PTY master | Drain a bounded batch of output and flush pending input |
+| 3 | Cursor timer | Change the blink phase while the cursor can animate |
+| 4 | Termination signal | Stop the event loop |
+| 5 | Selection timer | Continue scrolling during a drag |
+| 6 or 7 | Polling timer or inotify | Check configuration and pointer settings |
 
-PTY reads schedule a frame when the active grid has pending damage. A title
-change updates the X11 window properties independently. Resizing, Expose,
-selection and font changes, and visible cursor blink transitions also request
-a frame.
+Vulkan presentation uses a separate XCB connection for the same window.
+Driver reads on the event connection could move keyboard events into XCB's
+queue after the application checked it, leaving epoll asleep on an empty
+socket. Both connections outlive the renderer.
 
-The window is mapped only after the PTY, terminal, renderer, and first frame
-exist, so the window can never accept a keystroke it has no child to deliver.
+PTY output schedules a frame when the active grid has pending damage. A title
+change updates X11 properties independently. Moving a hidden cursor updates
+its position for terminal queries without scheduling a frame. Resizing, Expose,
+selection and font changes, and visible cursor blink transitions request a
+frame. The loop checks frame deadlines after waking and servicing events.
+
+The PTY, terminal and renderer exist before the window is mapped. The first
+Expose or PTY batch can then draw the initial frame.
 
 ## Threading
 
-There are no worker threads. One thread runs the event loop, the parser, and
-the renderer, which is why no allocation in the frame path needs to be shared
-or synchronised.
+One application thread runs the event loop, parser and renderer. The Vulkan
+driver may manage its own threads.
 
 ## Invariants worth preserving
 
