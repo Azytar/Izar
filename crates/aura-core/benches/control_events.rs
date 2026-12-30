@@ -106,4 +106,52 @@ fn main() {
     });
     println!("control stream ({} bytes)", sgr_stream.len());
     print_line("  core", stream, "ns/stream");
+
+    // Historical corpus (HYPERNOVA ascii-mix). Counts the control events
+    // (CSI, ESC, C0) the parser emits so the cost can be quoted per event,
+    // the same unit as the inherited ~110 ns figure.
+    let corpus = std::fs::read(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../benchmarks/hypernova/corpus/ascii-mix.txt"
+    ))
+    .expect("HYPERNOVA ascii-mix corpus");
+    let mut controls = 0usize;
+    let mut parser = Parser::new();
+    parser.feed(&corpus, |event| {
+        if matches!(
+            event,
+            ParserEvent::Csi(_) | ParserEvent::Control(_) | ParserEvent::Escape { .. }
+        ) {
+            controls += 1;
+        }
+    });
+    let corpus_core = run_rounds(|| {
+        let mut terminal = Terminal::new(120, 40).expect("fixed dimensions are valid");
+        let start = Instant::now();
+        black_box(terminal.process(black_box(&corpus)));
+        start.elapsed().as_nanos() as f64
+    });
+    let corpus_parse = run_rounds(|| {
+        let mut parser = Parser::new();
+        let start = Instant::now();
+        let mut events = 0usize;
+        parser.feed(black_box(&corpus), |_| events += 1);
+        let elapsed = start.elapsed().as_nanos() as f64;
+        black_box(events);
+        elapsed
+    });
+    println!(
+        "HYPERNOVA ascii-mix corpus ({} bytes, {controls} control events)",
+        corpus.len()
+    );
+    println!(
+        "  parser        min {:7.2} MB/s   per control event {:6.1} ns",
+        corpus.len() as f64 / corpus_parse.0,
+        corpus_parse.0 / controls as f64
+    );
+    println!(
+        "  core (full)   min {:7.2} MB/s   per control event {:6.1} ns",
+        corpus.len() as f64 / corpus_core.0,
+        corpus_core.0 / controls as f64
+    );
 }
