@@ -174,10 +174,14 @@ impl<T> Sidecar<T> {
     fn clear_range(&mut self, range: Range<usize>) {
         let end = range.end.min(self.0.len());
         if range.start < end {
-            for slot in &mut self.0[range.start..end] {
-                *slot = None;
+            // An already-clear slice needs no trim: the prefix was canonical
+            // before, and clearing None slots cannot lengthen it.
+            if self.0[range.start..end].iter().any(Option::is_some) {
+                self.0[range.start..end]
+                    .iter_mut()
+                    .for_each(|slot| *slot = None);
+                self.trim();
             }
-            self.trim();
         }
     }
     fn is_clear_from(&self, column: usize) -> bool {
