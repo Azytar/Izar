@@ -43,7 +43,7 @@ A 22-byte inline variant would also cover most emoji ZWJ sequences.
 | load | target | measured |
 | --- | ---: | ---: |
 | grapheme-heavy | <= 60 MiB | 53 MiB (already met on reproduction) |
-| advanced | <= 40 MiB | 27 MiB with inline storage (probe) |
+| advanced | <= 40 MiB | 34 MiB with inline storage (integrated; 27 MiB was the isolated probe) |
 
 ## Integrated
 
