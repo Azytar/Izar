@@ -71,6 +71,8 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
     let debug_keyboard = perf::flag("IZAR_DEBUG_KEYBOARD")?;
     let mut stats = perf::Perf::new(perf::flag("IZAR_PERF")?);
     stats.set_samples(perf::flag("IZAR_PERF_SAMPLES")?);
+    let mut startup = perf::StartupTrace::new(stats.enabled());
+    let (mut startup_first_frame, mut startup_first_pty) = (true, true);
     let termination = signals::Termination::new()?;
     let config_path = options.config_path.clone().or_else(AppConfig::config_path);
     let mut config = if let Some(path) = options.config_path.as_deref() {
@@ -80,6 +82,7 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
     };
     let mut key_bindings = bindings::Bindings::new(&config.keyboard)?;
     let mut config_watcher = config_reload::Watcher::new(config_path);
+    startup.mark("config");
     for directory in pointer_settings::settings_directories() {
         config_watcher.watch_dir(&directory);
     }
@@ -95,6 +98,7 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
 
     let mut font_sizes = RuntimeFontSize::new(config.font.size);
     let mut font = load_font(&config, font_sizes.current())?;
+    startup.mark("font");
     let geometry = FontGeometry::new(
         font.metrics().width,
         font.metrics().height,
@@ -111,6 +115,7 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
         io::Error::other("configured window height exceeds X11's 65535-pixel limit")
     })?;
     let (connection, screen_index) = XCBConnection::connect(None)?;
+    startup.mark("x11_connect");
     let screen = &connection.setup().roots[screen_index];
     let window = connection.generate_id()?;
     let protocols = connection
@@ -164,6 +169,7 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
     set_title(&connection, window, &title_atoms, &config.window.title)?;
     set_window_properties(&connection, window, &geometry, &config.window.class)?;
     let mut clipboard = Clipboard::new(&connection, window, config.security.max_paste_bytes)?;
+    startup.mark("window_and_clipboard");
     connection.change_property32(
         PropMode::REPLACE,
         window,
@@ -180,6 +186,7 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
     let mut terminal = Terminal::new(columns, rows)
         .map_err(|error| io::Error::other(format!("terminal grid: {error:?}")))?;
     apply_configured_modes(&mut terminal, &config);
+    startup.mark("terminal");
     terminal.set_scrollback_limit(config.scrollback.lines);
     // The child sees the window pixels from the start; later resizes keep
     // these lanes current so SIGWINCH observers never see them drop to zero.
@@ -210,6 +217,7 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
         &environment,
         last_winsize,
     )?;
+    startup.mark("pty_spawn");
     // XCB stays alive in this scope, so the raw pointer remains valid until Renderer is dropped.
     let raw_connection = connection.as_raw_xcb_connection().cast();
     let mut renderer = Renderer::new(
@@ -225,6 +233,7 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
     renderer.set_cell_spacing(config.font.letter_spacing, config.font.line_spacing);
     renderer.set_palette(config.colors.palette());
     renderer.set_cursor_color(config.colors.cursor);
+    startup.mark("renderer");
     if perf::flag("IZAR_GPU_PROFILE")? {
         renderer.enable_gpu_profiling().map_err(io::Error::other)?;
     }
@@ -233,6 +242,7 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
     // frame before mapping and then immediately replacing it.
     connection.map_window(window)?;
     connection.flush()?;
+    startup.mark("window_mapped");
 
     let epoll = unsafe { libc::epoll_create1(libc::EPOLL_CLOEXEC) };
     if epoll == -1 {
@@ -307,6 +317,7 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
     let mut sync_gate = sync::SyncGate::new(std::time::Duration::from_millis(
         config.general.sync_timeout_ms,
     ));
+    startup.mark("reactor_ready");
     let mut reload_pending = false;
     let mut last_typing = std::time::Instant::now();
     let mut pointer_cursor = pointer::Pointer::new(&connection, screen_index, window)?;
@@ -830,6 +841,10 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
                             Ok(0) => break,
                             Ok(length) => {
                                 drained += length;
+                                if startup_first_pty {
+                                    startup.mark("first_pty_output");
+                                    startup_first_pty = false;
+                                }
                                 last_mouse_report = None;
                                 if length > 0 {
                                     pty_pending.get_or_insert_with(std::time::Instant::now);
@@ -1151,6 +1166,10 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
                     frame_pacer.defer(std::time::Instant::now());
                 } else {
                     frame_pacer.submitted(now);
+                    if startup_first_frame {
+                        startup.mark("first_frame");
+                        startup_first_frame = false;
+                    }
                     stats.finish("frame_total", started);
                     stats.finish("input_to_present", input_pending.take());
                     stats.finish("pty_to_present", pty_pending.take());

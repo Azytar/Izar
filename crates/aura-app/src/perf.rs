@@ -228,11 +228,54 @@ impl Perf {
     }
 }
 
+/// Opt-in startup attribution. Enabled by `IZAR_PERF=1`, it prints one line
+/// per stage with the exclusive time of that stage and the running total, so a
+/// slow startup can be attributed instead of guessed. Disabled, `mark` does
+/// nothing and returns `None`.
+pub struct StartupTrace {
+    enabled: bool,
+    origin: Instant,
+    last: Instant,
+}
+
+impl StartupTrace {
+    pub fn new(enabled: bool) -> Self {
+        let now = Instant::now();
+        Self {
+            enabled,
+            origin: now,
+            last: now,
+        }
+    }
+
+    /// Records a stage boundary. Returns the stage's exclusive duration in
+    /// microseconds when tracing is enabled.
+    pub fn mark(&mut self, stage: &str) -> Option<u128> {
+        if !self.enabled {
+            return None;
+        }
+        let now = Instant::now();
+        let stage_us = now.duration_since(self.last).as_micros();
+        let total_us = now.duration_since(self.origin).as_micros();
+        eprintln!("IZAR_STARTUP stage={stage} stage_us={stage_us} total_us={total_us}");
+        self.last = now;
+        Some(stage_us)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     fn us(value: u64) -> Duration {
         Duration::from_micros(value)
+    }
+    #[test]
+    fn startup_trace_is_silent_when_disabled_and_times_stages_when_enabled() {
+        let mut off = StartupTrace::new(false);
+        assert_eq!(off.mark("config"), None);
+        let mut on = StartupTrace::new(true);
+        assert!(on.mark("config").is_some());
+        assert!(on.mark("font").is_some());
     }
     #[test]
     fn empty_single_and_even_nearest_rank() {
