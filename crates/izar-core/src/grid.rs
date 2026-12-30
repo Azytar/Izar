@@ -1427,6 +1427,16 @@ impl Grid {
         true
     }
 
+    /// During reflow the history deque also holds the prospective screen.
+    /// A row displaced from both is guaranteed to fall outside the final grid.
+    fn push_reflow_row(&mut self, row: Row, height: usize) {
+        if self.scrollback.len() == self.scrollback_limit.saturating_add(height) {
+            self.scrollback.pop_front();
+            self.first_line += 1;
+        }
+        self.scrollback.push_back(row);
+    }
+
     fn resize_reflow(&mut self, new_width: usize, new_height: usize) -> Result<(), GridError> {
         let old_viewport_offset = self.viewport_offset;
         let old_cursor_row = self.cursor.row;
@@ -1454,14 +1464,21 @@ impl Grid {
         {
             source.pop();
         }
-        let mut reflowed = Vec::with_capacity(source.len());
-        let mut new_cursor = None;
+        // Track coordinates before eviction so the viewport anchor and the
+        // cursor stay relative to the same origin even as the deque rotates.
+        let mut produced = 0;
+        let mut new_cursor: Option<(usize, usize)> = None;
         let mut new_viewport_row = None;
         // Retain only used lengths, not a second copy of every cell and its
         // borrowed metadata. Reuse this scratch allocation across logical lines.
         let mut lengths = Vec::new();
         let mut group_start = 0;
-        while group_start < source.len() {
+        'groups: while group_start < source.len() {
+            // The viewport cannot scroll past the cursor. Once it fills
+            // from that row, further rows would be clipped off the bottom.
+            if new_cursor.is_some_and(|(row, _)| produced - row == new_height) {
+                break;
+            }
             let mut group_end = group_start + 1;
             while group_end < source.len() && source[group_end].wrapped {
                 group_end += 1;
@@ -1520,7 +1537,7 @@ impl Grid {
                     && row.underline_colors.is_clear_from(logical_len)
             };
             if fits_in_place {
-                let row_index = reflowed.len();
+                let row_index = produced;
                 if logical_len == 0 {
                     if viewport_position == Some(0) {
                         new_viewport_row = Some(row_index);
@@ -1541,20 +1558,24 @@ impl Grid {
                 let mut row = std::mem::replace(&mut source[group_start], Row::new(0));
                 row.resize_fitting(new_width);
                 row.wrapped = false;
-                reflowed.push(row);
+                self.push_reflow_row(row, new_height);
+                produced += 1;
                 group_start = group_end;
                 continue;
             }
             // Copy contiguous spans between physical row boundaries. Only
             // the last cell of each span can split a wide pair.
-            let first_row = reflowed.len();
+            let first_row = produced;
             let mut offset = 0;
             let mut column = 0;
-            reflowed.push(Row::new(new_width));
+            self.push_reflow_row(Row::new(new_width), new_height);
+            produced += 1;
             if logical_len == 0 && viewport_position == Some(0) {
                 new_viewport_row = Some(first_row);
             }
-            for (source_row, &used) in source[group_start..group_end].iter().zip(&lengths) {
+            for (slot, &used) in source[group_start..group_end].iter_mut().zip(&lengths) {
+                // Release each source buffer as soon as its last span is copied.
+                let source_row = std::mem::replace(slot, Row::new(0));
                 let mut start = 0;
                 while start < used {
                     if column == new_width
@@ -1562,13 +1583,17 @@ impl Grid {
                             && column != 0
                             && source_row.cells[start].is_wide_leading())
                     {
+                        if new_cursor.is_some_and(|(row, _)| produced - row == new_height) {
+                            break 'groups;
+                        }
                         let mut next = Row::new(new_width);
                         next.wrapped = true;
-                        reflowed.push(next);
+                        self.push_reflow_row(next, new_height);
+                        produced += 1;
                         column = 0;
                     }
-                    let row_index = reflowed.len() - 1;
-                    let row = &mut reflowed[row_index];
+                    let row_index = produced - 1;
+                    let row = self.scrollback.back_mut().expect("active reflow row");
                     let mut count = (used - start).min(new_width - column);
                     let cell = source_row.cells[start + count - 1];
                     if cell.is_wide_leading() && new_width == 1 {
@@ -1589,7 +1614,7 @@ impl Grid {
                         if cell.is_wide_leading() {
                             count -= 1;
                         }
-                        row.copy_span(source_row, start, count, column);
+                        row.copy_span(&source_row, start, count, column);
                     }
                     if let Some(pos) = cursor_position
                         && (offset..offset + count).contains(&pos)
@@ -1607,27 +1632,18 @@ impl Grid {
             }
             group_start = group_end;
         }
-        let desired_start = reflowed.len().saturating_sub(new_height);
-        let start = new_cursor.map_or(desired_start, |(row, _)| desired_start.min(row));
-        let mut scrollback: VecDeque<Row> = reflowed.drain(..start).collect();
-        // Reflow rebuilds the buffer, so line numbers are only guaranteed
-        // monotonic: advance the origin by whatever the new limit discards.
-        self.first_line += scrollback.len().saturating_sub(self.scrollback_limit) as u64;
-        while scrollback.len() > self.scrollback_limit {
-            scrollback.pop_front();
-        }
+        let start = produced.saturating_sub(new_height);
         let cursor_row = new_cursor.map_or(0, |(row, _)| row.saturating_sub(start));
         let cursor_column = new_cursor
             .map_or(self.cursor.column.min(new_width - 1), |(_, column)| {
                 column.min(new_width - 1)
             });
-        let mut rows: Vec<Row> = reflowed.into_iter().take(new_height).collect();
-        rows.resize_with(new_height, || Row::new(new_width));
+        let screen = self.scrollback.len().saturating_sub(new_height);
+        self.rows.extend(self.scrollback.drain(screen..));
+        self.rows.resize_with(new_height, || Row::new(new_width));
         self.width = new_width;
         self.height = new_height;
-        self.rows = rows;
         self.base_row = 0;
-        self.scrollback = scrollback;
         // Anchor the same logical content, not the old number of physical
         // rows: wrapping changes that distance whenever the width changes.
         self.viewport_offset = new_viewport_row
@@ -2412,6 +2428,41 @@ mod tests {
             grid.scroll_up_recording(1);
         }
         assert_eq!(grid.scrollback_len(), 0);
+    }
+
+    #[test]
+    fn bounded_reflow_matches_trimming_after_wide_and_accented_wraps() {
+        for limit in [0, 1, 3, 7] {
+            let mut terminal = crate::Terminal::new(80, 6).unwrap();
+            terminal.set_scrollback_limit(limit);
+            terminal.process(b"\x1b]8;;https://example.org\x1b\\");
+            for line in 0..16 {
+                terminal.process(format!("{line:02}{}\r\n", "ab界e\u{301}".repeat(15)).as_bytes());
+            }
+            terminal.scroll_view_up(3);
+            for width in [1, 2, 7, 63, 64, 65, 73] {
+                let mut bounded = terminal.active_grid().clone();
+                let mut full = bounded.clone();
+                full.set_scrollback_limit(usize::MAX);
+                full.resize(width, 3).unwrap();
+                full.set_scrollback_limit(limit);
+                bounded.resize(width, 3).unwrap();
+                assert_eq!(bounded, full, "limit={limit}, width={width}");
+            }
+        }
+    }
+
+    #[test]
+    fn reflow_clips_continuations_below_a_pinned_cursor() {
+        let mut terminal = crate::Terminal::new(12, 3).unwrap();
+        terminal.process(b"abcdefghijklmnopqrstuvwx\x1b[H");
+        terminal.resize(3, 2).unwrap();
+        let grid = terminal.active_grid();
+        assert_eq!(grid.cursor(), Cursor::default());
+        assert_eq!(grid.scrollback_len(), 0);
+        assert_eq!(row_text(grid, 0), "abc");
+        assert_eq!(row_text(grid, 1), "def");
+        assert!(grid.row_at(1).unwrap().is_wrapped());
     }
 
     #[test]
