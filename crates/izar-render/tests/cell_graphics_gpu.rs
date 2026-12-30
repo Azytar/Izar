@@ -12,6 +12,10 @@ fn gpu_available() -> bool {
     }
 }
 
+// Geometry tests measure coverage in the red channel.
+const BG: u8 = 22;
+const FG: u8 = 238;
+
 fn pixel(pixels: &[u8], width: u32, x: u32, y: u32) -> u8 {
     pixels[((y * width + x) * 4) as usize]
 }
@@ -75,7 +79,7 @@ fn every_braille_pattern_keeps_unicode_dot_order_across_sizes_and_spacing() {
                     0,
                     "cell graphics must bypass font lookup"
                 );
-                assert_eq!(pixel(&pixels, width, 0, 0), 24);
+                assert_eq!(pixel(&pixels, width, 0, 0), BG);
             }
         }
     }
@@ -103,7 +107,7 @@ fn braille_centers_form_one_uniform_grid_across_cell_boundaries() {
                 let mut center = [0.0; 2];
                 for y in row * ch / 4..(row + 1) * ch / 4 {
                     for x in col * cw / 2..(col + 1) * cw / 2 {
-                        let ink = (pixel(&pixels, width, x, y) - 24) as f64;
+                        let ink = (pixel(&pixels, width, x, y) - BG) as f64;
                         mass += ink;
                         center[0] += (x as f64 + 0.5) * ink;
                         center[1] += (y as f64 + 0.5) * ink;
@@ -142,12 +146,12 @@ fn blocks_cover_full_strides_and_fractional_halves_are_complementary() {
     let pixels = renderer.render(&mut terminal, &mut font).unwrap();
     for y in 0..ch {
         for x in 0..cw {
-            assert_eq!(pixel(&pixels, width, x, y), 216);
+            assert_eq!(pixel(&pixels, width, x, y), FG);
             for (a, b) in [(1, 2), (3, 4)] {
                 let sum = u16::from(pixel(&pixels, width, a * cw + x, y))
                     + u16::from(pixel(&pixels, width, b * cw + x, y));
                 assert!(
-                    (239..=241).contains(&sum),
+                    sum.abs_diff(u16::from(FG) + u16::from(BG)) <= 1,
                     "half-block area is lost at ({x},{y}): {sum}"
                 );
             }
@@ -219,8 +223,8 @@ fn graphics_ignore_font_style_but_keep_sgr_colors_and_inverse() {
     }
     terminal.process("\r\x1b[0;31m█\x1b[7m█".as_bytes());
     let pixels = renderer.render(&mut terminal, &mut font).unwrap();
-    assert_eq!(pixel(&pixels, width, 0, 0), 205);
-    assert_eq!(pixel(&pixels, width, cw, 0), 24);
+    assert_eq!(pixel(&pixels, width, 0, 0), 255);
+    assert_eq!(pixel(&pixels, width, cw, 0), BG);
 }
 
 #[test]
@@ -263,9 +267,9 @@ fn every_box_drawing_character_paints_and_quadrants_keep_their_area() {
     for (i, mask) in [4u32, 8, 1, 13, 9, 7, 11, 2, 6, 14].into_iter().enumerate() {
         let ink: u32 = (0..ch)
             .flat_map(|y| (0..cw).map(move |x| (x, y)))
-            .map(|(x, y)| u32::from(pixel(&pixels, width, i as u32 * cw + x, y)) - 24)
+            .map(|(x, y)| u32::from(pixel(&pixels, width, i as u32 * cw + x, y)) - u32::from(BG))
             .sum();
-        let expected = cw * ch * 192 * mask.count_ones() / 4;
+        let expected = cw * ch * u32::from(FG - BG) * mask.count_ones() / 4;
         assert!(
             ink.abs_diff(expected) <= cw * ch,
             "quadrant mask {mask} area changed"
@@ -423,7 +427,8 @@ fn unicode_sextants_cover_their_named_sixths_without_font_fallback() {
                                     * (bottom.min(f64::from(y + 1)) - top.max(f64::from(y)))
                                         .max(0.0);
                             }
-                            let expected = (24.0 + 192.0 * covered.min(1.0)).round() as u8;
+                            let expected = (f64::from(BG) + f64::from(FG - BG) * covered.min(1.0))
+                                .round() as u8;
                             let actual = pixel(
                                 &pixels,
                                 width,
@@ -449,7 +454,7 @@ fn unicode_sextants_cover_their_named_sixths_without_font_fallback() {
                     reserved_fallbacks,
                     "sextants must use cell geometry, not a font"
                 );
-                assert_eq!(pixel(&pixels, width, 0, 0), 24);
+                assert_eq!(pixel(&pixels, width, 0, 0), BG);
             }
         }
     }

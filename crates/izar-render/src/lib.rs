@@ -1977,8 +1977,8 @@ impl Renderer {
                     count,
                     GpuCell {
                         glyph: u32::MAX,
-                        fg: 0x00d8d8d8,
-                        bg: 0x00181818,
+                        fg: pack_rgb(self.palette.foreground),
+                        bg: background,
                         flags: 0,
                         underline_color: u32::MAX,
                     },
@@ -4049,12 +4049,12 @@ mod tests {
             color(&Palette::DARK, RGB_COLOR_TAG | 0x123456, true),
             0x563412
         );
-        assert_eq!(color(&Palette::DARK, INDEXED_COLOR_TAG | 1, true), 0x0000cd);
+        assert_eq!(color(&Palette::DARK, INDEXED_COLOR_TAG | 1, true), 0x8e85ff);
         assert_eq!(
             color(&Palette::DARK, INDEXED_COLOR_TAG | 196, true),
             0x0000ff
         );
-        assert_eq!(color(&Palette::DARK, DEFAULT_COLOR, false), 0x181818);
+        assert_eq!(color(&Palette::DARK, DEFAULT_COLOR, false), 0x211916);
     }
 
     #[test]

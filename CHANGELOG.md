@@ -91,6 +91,10 @@ per commit.
 
 ### Changed
 
+- The dark theme now uses `#eef1f8` text on `#161921` charcoal. ANSI blue
+  (`#7aa8ff`) has 7.42:1 contrast against that background. All ANSI colours
+  except black reach at least 7:1. Explicit colour overrides still take
+  precedence, and the light theme is unchanged.
 - The project was renamed from Aura to Izar. The six crates moved from
   `aura-*` to `izar-*` (`izar-app`, `izar-config`, `izar-core`, `izar-pty`,
   `izar-render`, `izar-text`), the desktop entry is now `izar.desktop`, and

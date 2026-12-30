@@ -151,15 +151,15 @@ with open(os.environ["IZAR_TEST_KEYS"], "wb", buffering=0) as output:
             assert cell_w > 2 and cell_h > 3
             time.sleep(0.15)
             before = capture(window, root / "before.xwd")
-            assert pixel(before, 0, 0) == (24, 24, 24), "padding uses the wrong background"
-            for column, color in enumerate([(205, 0, 0), (0, 205, 0), (0, 0, 238)]):
+            assert pixel(before, 0, 0) == (22, 25, 33), "padding uses the wrong background"
+            for column, color in enumerate([(255, 133, 142), (130, 216, 157), (122, 168, 255)]):
                 assert pixel(before, 3 + column * cell_w, 5 + cell_h - 1) == color
             original = crop(before, 3, 5, 3 * cell_w, cell_h)
             run("xdotool", "windowsize", window, str(before[0] + 7), str(before[1] + 11))
             time.sleep(0.25)
             after = capture(window, root / "after.xwd")
             assert crop(after, 3, 5, 3 * cell_w, cell_h) == original, "i glyphs stretched or backgrounds moved after a fractional-cell resize"
-            assert pixel(after, after[0] - 1, 0) == (24, 24, 24)
+            assert pixel(after, after[0] - 1, 0) == (22, 25, 33)
             print("PASS: individual i glyphs, colors, spacing, padding and fractional-cell resize")
             # A deterministic protocol fixture, without invoking a package manager.
             # It exercises the exact command spelling, no-echo password input,
@@ -190,7 +190,7 @@ with open(os.environ["IZAR_TEST_KEYS"], "wb", buffering=0) as output:
             for y in range(cell_h):
                 for x in range(32 * cell_w):
                     assert pixel(graphics, 3 + x, 5 + 8 * cell_h + y) == pixel(graphics, 3, 5 + 8 * cell_h + y), "box drawing has a seam"
-                    assert pixel(graphics, 3 + x, 5 + 9 * cell_h + y) == (216, 216, 216), "full blocks leave spacing gaps"
+                    assert pixel(graphics, 3 + x, 5 + 9 * cell_h + y) == (238, 241, 248), "full blocks leave spacing gaps"
             run("xdotool", "windowsize", window, str(graphics[0] + 7), str(graphics[1] + 11))
             time.sleep(0.25)
             resized = capture(window, root / "graphics-resized.xwd")

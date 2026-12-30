@@ -97,7 +97,11 @@ fn unicode_named_braille_witnesses_and_components() {
                         let y = (index as u32 / 16) * ch + (2 * row as u32 + 1) * ch / 8;
                         let at = ((y * w + x) * 4) as usize;
                         let on = dots.contains(digit);
-                        expected[at..at + 3].fill(if on { 216 } else { 24 });
+                        expected[at..at + 3].copy_from_slice(if on {
+                            &[238, 241, 248]
+                        } else {
+                            &[22, 25, 33]
+                        });
                         if (pixels[at] > 128) != on {
                             failures.push(format!("pattern={index} dot={digit}"));
                         }

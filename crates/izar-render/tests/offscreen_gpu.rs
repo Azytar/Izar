@@ -2,6 +2,13 @@ use izar_core::Terminal;
 use izar_render::OffscreenRenderer;
 use izar_text::Font;
 
+// Independent RGBA expectations for the shipped dark theme.
+const BACKGROUND: [u8; 4] = [22, 25, 33, 255];
+const FOREGROUND: [u8; 4] = [238, 241, 248, 255];
+const RED: [u8; 4] = [255, 133, 142, 255];
+const GREEN: [u8; 4] = [130, 216, 157, 255];
+const BLUE: [u8; 4] = [122, 168, 255, 255];
+
 /// Reports whether this host can create the offscreen Vulkan device the
 /// assertions need. Machines without a GPU (or without the ICD loader) degrade
 /// to a printed skip instead of a false failure, so `cargo test` really runs
@@ -55,7 +62,7 @@ fn cell_backgrounds_cover_odd_grids_exactly_with_padding_and_spacing() {
                 let expected = if x >= 4 && y >= 5 && x < width - 4 && y < height - 5 {
                     color(((y - 5) / ch) as usize, ((x - 4) / cw) as usize)
                 } else {
-                    [24, 24, 24, 255]
+                    BACKGROUND
                 };
                 let offset = ((y * width + x) * 4) as usize;
                 assert_eq!(
@@ -137,7 +144,7 @@ fn dense_and_sparse_backgrounds_agree_on_cell_boundaries_at_odd_metrics() {
         }
     }
     // The sparse frame must really be sparse, or the comparison proves nothing.
-    assert_eq!(pixel(&sparse, 4 + cw, 5), [24, 24, 24, 255]);
+    assert_eq!(pixel(&sparse, 4 + cw, 5), BACKGROUND);
     let [r, g, b] = color(1);
     assert_eq!(pixel(&dense, 4 + cw, 5), [r, g, b, 255]);
 }
@@ -169,7 +176,7 @@ fn sparse_backgrounds_and_erasure_keep_every_default_pixel_with_custom_palettes(
             for y in 0..height {
                 for x in 0..width {
                     let rgb = if x >= 4 && y >= 5 && x < width - 4 && y < height - 5 {
-                        [0, 205, 0]
+                        [GREEN[0], GREEN[1], GREEN[2]]
                     } else {
                         background
                     };
@@ -236,9 +243,9 @@ fn curly_underline_pixel_phase_matches_in_sparse_and_dense_backgrounds() {
                 for x in 0..width {
                     let in_grid = x >= 4 && y >= 5 && x < width - 4 && y < height - 5;
                     let mut rgb = if dense && in_grid {
-                        [0, 0, 238]
+                        [BLUE[0], BLUE[1], BLUE[2]]
                     } else {
-                        [24, 24, 24]
+                        [BACKGROUND[0], BACKGROUND[1], BACKGROUND[2]]
                     };
                     if x >= 4 && x < 4 + cw && y >= 5 && y < 5 + ch {
                         // Integer triangle-wave oracle: keep the original
@@ -288,13 +295,10 @@ fn renders_terminal_cells_and_reads_back_expected_colors() {
         let index = ((y * width + x) * 4) as usize;
         &pixels[index..index + 4]
     };
-    assert_eq!(pixel(0, 0), &[205, 0, 0, 255]);
-    assert_eq!(pixel(metrics.width, 0), &[0, 205, 0, 255]);
-    assert_eq!(pixel(metrics.width * 2, 0), &[0, 0, 238, 255]);
-    assert_eq!(
-        pixel(0, metrics.height + metrics.height / 2),
-        &[24, 24, 24, 255]
-    );
+    assert_eq!(pixel(0, 0), &RED);
+    assert_eq!(pixel(metrics.width, 0), &GREEN);
+    assert_eq!(pixel(metrics.width * 2, 0), &BLUE);
+    assert_eq!(pixel(0, metrics.height + metrics.height / 2), &BACKGROUND);
 
     let first_cell = (0..metrics.height)
         .flat_map(|y| (0..metrics.width).map(move |x| (x, y)))
@@ -304,6 +308,32 @@ fn renders_terminal_cells_and_reads_back_expected_colors() {
         first_cell,
         "the atlas sampled at least one bright A glyph pixel"
     );
+}
+
+#[test]
+fn ansi_blue_foregrounds_use_the_theme_without_remapping_explicit_rgb_or_the_cube() {
+    if !require_gpu() {
+        return;
+    }
+    let mut font = Font::load(None, 18.0).unwrap();
+    let (cw, ch) = (font.metrics().width, font.metrics().height);
+    let mut terminal = Terminal::new(5, 1).unwrap();
+    terminal.process(
+        "\x1b[?25l\x1b[34m█\x1b[38;5;4m█\x1b[94m█\x1b[38;2;0;0;238m█\x1b[38;5;21m█".as_bytes(),
+    );
+    let mut renderer = OffscreenRenderer::new(5 * cw, ch).unwrap();
+    let pixels = renderer.render(&mut terminal, &mut font).unwrap();
+    let expected = [
+        BLUE,
+        BLUE,
+        [163, 198, 255, 255],
+        [0, 0, 238, 255],
+        [0, 0, 255, 255],
+    ];
+    for (i, rgba) in pixels.as_chunks::<4>().0.iter().enumerate() {
+        let col = i / cw as usize % expected.len();
+        assert_eq!(*rgba, expected[col], "pixel {i} in column {col}");
+    }
 }
 
 #[test]
@@ -363,8 +393,8 @@ fn underline_and_strikethrough_paint_foreground_rows() {
         let index = ((y * metrics.width * 3 + column * metrics.width) * 4) as usize;
         &pixels[index..index + 4]
     };
-    let foreground = [216, 216, 216, 255];
-    let background = [24, 24, 24, 255];
+    let foreground = FOREGROUND;
+    let background = BACKGROUND;
     assert_eq!(
         pixel(0, height - 1),
         &foreground,
@@ -452,8 +482,8 @@ fn cursor_shapes_invert_expected_regions() {
     let mut font = Font::load(None, 18.0).expect("load system monospace font");
     let metrics = font.metrics();
     let (width, height) = (metrics.width, metrics.height);
-    let foreground = [216, 216, 216, 255];
-    let background = [24, 24, 24, 255];
+    let foreground = FOREGROUND;
+    let background = BACKGROUND;
     for (sequence, check) in [
         ("\x1b[2 q", "block"),
         ("\x1b[4 q", "underline"),
@@ -529,7 +559,7 @@ fn inverse_and_truecolor_cells_use_deterministic_colors() {
     // Inverse swaps the default palette: background carries the foreground.
     assert_eq!(
         pixel(0, 0, 0),
-        &[216, 216, 216, 255],
+        &FOREGROUND,
         "inverse cell background uses the foreground color",
     );
     // The truecolor A must show red-dominant glyph pixels somewhere.
@@ -965,7 +995,7 @@ fn selection_uses_the_configured_palette_colour() {
     );
     assert_eq!(
         pixel(0, 0),
-        [0x18, 0x18, 0x18, 255],
+        BACKGROUND,
         "unselected cells keep the plain background"
     );
 }
@@ -992,8 +1022,8 @@ fn narrow_glyph_pixels_and_backgrounds_survive_padding_spacing_and_residue() {
         let offset = ((y * width + x) * 4) as usize;
         data[offset..offset + 4].try_into().unwrap()
     };
-    assert_eq!(pixel(&b, cw * 3 + 13, 0, 0), [24, 24, 24, 255]);
-    assert_eq!(pixel(&b, cw * 3 + 13, cw * 3 + 12, 5), [24, 24, 24, 255]);
+    assert_eq!(pixel(&b, cw * 3 + 13, 0, 0), BACKGROUND);
+    assert_eq!(pixel(&b, cw * 3 + 13, cw * 3 + 12, 5), BACKGROUND);
     for y in 0..ch {
         for x in 0..cw * 3 {
             assert_eq!(
@@ -1002,10 +1032,7 @@ fn narrow_glyph_pixels_and_backgrounds_survive_padding_spacing_and_residue() {
             );
         }
     }
-    for (col, color) in [[205, 0, 0, 255], [0, 205, 0, 255], [0, 0, 238, 255]]
-        .iter()
-        .enumerate()
-    {
+    for (col, color) in [RED, GREEN, BLUE].iter().enumerate() {
         assert_eq!(
             pixel(&b, cw * 3 + 13, 3 + col as u32 * cw, 5 + ch - 1),
             *color
@@ -1130,17 +1157,12 @@ fn complete_emoji_clusters_reach_the_color_shader_and_preserve_cell_ownership() 
         let mut renderer = OffscreenRenderer::new(width, ch).unwrap();
         let pixels = renderer.render(&mut terminal, &mut font).unwrap();
         assert!(
-            pixels
-                .as_chunks::<4>()
-                .0
-                .iter()
-                .take((cw * 2) as usize)
-                .any(|p| p[0] != p[1])
-                || (0..ch).any(|y| (0..cw * 2).any(|x| {
-                    let offset = ((y * width + x) * 4) as usize;
-                    let p = &pixels[offset..offset + 4];
-                    p[0].max(p[1]).max(p[2]) - p[0].min(p[1]).min(p[2]) > 20
-                })),
+            // A tinted background alone must not count as emoji ink.
+            (0..ch).any(|y| (0..cw * 2).any(|x| {
+                let offset = ((y * width + x) * 4) as usize;
+                let p = &pixels[offset..offset + 4];
+                p[0].max(p[1]).max(p[2]) - p[0].min(p[1]).min(p[2]) > 20
+            })),
             "{text} did not reach the color shader"
         );
         for y in 0..ch {
@@ -1148,7 +1170,7 @@ fn complete_emoji_clusters_reach_the_color_shader_and_preserve_cell_ownership() 
                 let offset = ((y * width + x) * 4) as usize;
                 assert_eq!(
                     &pixels[offset..offset + 4],
-                    [0, 0, 238, 255],
+                    BLUE,
                     "{text} painted its neighbor"
                 );
             }
@@ -1241,11 +1263,12 @@ fn return_symbols_remain_visible_without_painting_neighbor_cells() {
                     ink |= alpha != 0;
                     // The actual font bitmap defines visibility. Small Return
                     // marks can have no fully opaque pixels after hinting.
-                    let expected =
-                        ((216u32 * u32::from(alpha) + 24 * (255 - u32::from(alpha)) + 127) / 255)
-                            as u8;
+                    let alpha = u32::from(alpha);
                     let offset = ((y * width + x) * 4) as usize;
-                    for channel in &pixels[offset..offset + 3] {
+                    for (i, channel) in pixels[offset..offset + 3].iter().enumerate() {
+                        let fg = u32::from(FOREGROUND[i]);
+                        let bg = u32::from(BACKGROUND[i]);
+                        let expected = ((fg * alpha + bg * (255 - alpha) + 127) / 255) as u8;
                         assert!(
                             channel.abs_diff(expected) <= 1,
                             "{text:?} bitmap differs at {size}px ({x},{y}): got {channel}, expected {expected}"
@@ -1259,7 +1282,7 @@ fn return_symbols_remain_visible_without_painting_neighbor_cells() {
                     let offset = ((y * width + x) * 4) as usize;
                     assert_eq!(
                         &pixels[offset..offset + 4],
-                        [0, 0, 238, 255],
+                        BLUE,
                         "{text:?} painted the neighboring cell at {size}px"
                     );
                 }
@@ -1304,7 +1327,7 @@ fn configured_cursor_color_and_focus_have_independent_pixel_shapes() {
                 let expected = if painted {
                     [0x12, 0xab, 0x34, 255]
                 } else {
-                    [24, 24, 24, 255]
+                    BACKGROUND
                 };
                 let at = ((y * width + x) * 4) as usize;
                 assert_eq!(&pixels[at..at + 4], &expected, "shape={shape} ({x},{y})");
@@ -1335,7 +1358,7 @@ fn styled_colored_underlines_faint_and_hidden_have_pixel_oracles() {
         &pixels[at..at + 4]
     };
     let ink = [18, 171, 52, 255];
-    let blank = [24, 24, 24, 255];
+    let blank = BACKGROUND;
     let thick = (ch >> 4).max(1);
     for y in 0..ch {
         for x in 0..cw {

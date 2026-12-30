@@ -40,13 +40,13 @@ present_mode = "mailbox"        # mailbox | fifo | immediate; unsupported modes 
 [colors]
 theme = "dark"                   # dark | light | custom; custom starts from dark
 # Colors accept "#rrggbb", "#rgb", "rrggbb", "0xrrggbb" or an integer.
-# foreground = "#d8d8d8"
-# background = "#181818"
-# cursor = "#d8d8d8"
+# foreground = "#eef1f8"
+# background = "#161921"
+# cursor = "#eef1f8"
 # selection = "#406090"
 # palette = [                    # exactly 16 ANSI colors: normal, then bright
-#   "#000000", "#cd0000", "#00cd00", "#cdcd00", "#0000ee", "#cd00cd", "#00cdcd", "#e5e5e5",
-#   "#7f7f7f", "#ff0000", "#00ff00", "#ffff00", "#5c5cff", "#ff00ff", "#00ffff", "#ffffff",
+#   "#000000", "#ff858e", "#82d89d", "#f6cc74", "#7aa8ff", "#d59bff", "#69d5df", "#c8cedc",
+#   "#9da7bc", "#ffa7ae", "#a1edb5", "#ffe29b", "#a3c6ff", "#e6baff", "#94ebf4", "#e8ecf5",
 # ]
 
 [cursor]

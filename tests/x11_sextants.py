@@ -26,7 +26,7 @@ def main():
     names = [line.split() for line in (Path(__file__).parent / "campaign/sextant-cells.txt").read_text().splitlines() if not line.startswith("#")]
     assert len(names) == 60
     sizes = [9, 12, 17, 18, 23, 36] if os.environ.get("IZAR_PROFILE") == "exhaustive" else [14, 18]
-    first, final, background = (244, 247, 73), (80, 210, 240), (24, 24, 24)
+    first, final, background = (244, 247, 73), (80, 210, 240), (22, 25, 33)
 
     def frame(color):
         data = f"\x1b[?25l\x1b[38;2;{color[0]};{color[1]};{color[2]}m".encode()

@@ -280,20 +280,19 @@ pub struct Palette {
 }
 
 impl Palette {
-    /// The default dark palette: a neutral, slightly cool grey scale with the
-    /// conventional xterm hues. The greys are kept low-contrast on purpose so
-    /// long sessions do not vibrate.
+    /// ANSI black stays black for explicit backgrounds. All other ANSI
+    /// colours and the default text have at least 7:1 contrast on charcoal.
     pub const DARK: Self = Self {
-        foreground: 0xd8d8d8,
-        background: 0x181818,
+        foreground: 0xeef1f8,
+        background: 0x161921,
         selection: 0x406090,
         ansi: [
-            0x000000, 0xcd0000, 0x00cd00, 0xcdcd00, 0x0000ee, 0xcd00cd, 0x00cdcd, 0xe5e5e5,
-            0x7f7f7f, 0xff0000, 0x00ff00, 0xffff00, 0x5c5cff, 0xff00ff, 0x00ffff, 0xffffff,
+            0x000000, 0xff858e, 0x82d89d, 0xf6cc74, 0x7aa8ff, 0xd59bff, 0x69d5df, 0xc8cedc,
+            0x9da7bc, 0xffa7ae, 0xa1edb5, 0xffe29b, 0xa3c6ff, 0xe6baff, 0x94ebf4, 0xe8ecf5,
         ],
     };
 
-    /// The same hues lifted for a paper background.
+    /// Colours for a paper background.
     pub const LIGHT: Self = Self {
         foreground: 0x1a1a1a,
         background: 0xfafafa,
@@ -1530,6 +1529,30 @@ mod tests {
         assert_eq!(config.cursor, CursorConfig::default());
         assert_eq!(config.scrollback.lines, DEFAULT_SCROLLBACK_LINES);
         assert_eq!(config.security, SecurityConfig::default());
+    }
+
+    #[test]
+    fn dark_text_and_nonblack_ansi_colors_keep_seven_to_one_contrast() {
+        // WCAG relative luminance of sRGB colours, before glyph antialiasing.
+        fn luminance(rgb: u32) -> f64 {
+            let [_, r, g, b] = rgb.to_be_bytes().map(|byte| {
+                let c = f64::from(byte) / 255.0;
+                if c <= 0.04045 {
+                    c / 12.92
+                } else {
+                    ((c + 0.055) / 1.055).powf(2.4)
+                }
+            });
+            0.2126 * r + 0.7152 * g + 0.0722 * b
+        }
+
+        let palette = AppConfig::default().colors.palette();
+        let background = luminance(palette.background) + 0.05;
+        assert_eq!(palette.ansi[0], 0);
+        for &rgb in palette.ansi[1..].iter().chain([&palette.foreground]) {
+            let ratio = (luminance(rgb) + 0.05) / background;
+            assert!(ratio >= 7.0, "#{rgb:06x} has only {ratio:.3}:1 contrast");
+        }
     }
 
     #[test]

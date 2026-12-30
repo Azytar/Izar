@@ -159,7 +159,7 @@ def main():
             fixture.emit(b"\x1bc\x1b]10;?\x07\x1b[16t\x1b[18t", "RESET_QUERIES")
             wait_for(
                 lambda: all(value in fixture.data()[start:] for value in [
-                    b"\x1b]10;rgb:d8d8/d8d8/d8d8", cell_reply.group(), b"\x1b[8;8;20t",
+                    b"\x1b]10;rgb:eeee/f1f1/f8f8", cell_reply.group(), b"\x1b[8;8;20t",
                 ]),
                 "reset lost host color or geometry replies",
             )

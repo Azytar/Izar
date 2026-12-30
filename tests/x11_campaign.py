@@ -100,9 +100,9 @@ while True:
                     image = capture(window, path)
                     cw, ch = (image[0] - 8) // 12, (image[1] - 10) // 8
                     if updated:
-                        x, y, color = 4 + 6 * cw, 5, bytes.fromhex("d8d8d8")
+                        x, y, color = 4 + 6 * cw, 5, bytes.fromhex("eef1f8")
                     else:
-                        x, y, color = 4 + 3 * cw, 5 + 2 * ch - 1, bytes.fromhex("0000ee")
+                        x, y, color = 4 + 3 * cw, 5 + 2 * ch - 1, bytes.fromhex("7aa8ff")
                     at = (y * image[0] + x) * 3
                     return image if image[2][at:at+3] == color else None
                 return wait_for(ready, "presented content witness did not arrive")
@@ -125,10 +125,10 @@ while True:
                 # before using its text pixels as a differential reference.
                 cw, ch = (expected[0] - 8) // 12, (expected[1] - 10) // 8
                 at = ((5 + 2 * ch - 1) * expected[0] + 4 + 3 * cw) * 3
-                if expected[2][at:at+3] != bytes([0, 0, 238]):
+                if expected[2][at:at+3] != bytes([122, 168, 255]):
                     output.mkdir(parents=True, exist_ok=True)
                     oracle = bytearray(expected[2])
-                    oracle[at:at+3] = bytes([0, 0, 238])
+                    oracle[at:at+3] = bytes([122, 168, 255])
                     for label, pixels in [("expected", oracle), ("actual", expected[2]), ("diff", bytes(abs(a-b) for a,b in zip(oracle, expected[2])))]:
                         (output / f"native-content-{size}-{label}.ppm").write_bytes(f"P6\n{expected[0]} {expected[1]}\n255\n".encode() + pixels)
                     raise AssertionError("native reference missing required blue background")
