@@ -1,0 +1,69 @@
+#version 460
+// QUASAR experiment: flat-attribute dense backgrounds.
+// Identical to background.frag except the dense prologue: the cell comes
+// from flat vertex attributes instead of a per-fragment divide plus SSBO
+// load. Decoration/cursor code is copied verbatim so pixels can be diffed.
+layout(location = 0) out vec4 color;
+layout(location = 0) flat in uvec4 cell_colors_flags;
+layout(location = 1) flat in vec2 cell_origin;
+layout(location = 2) flat in uint is_cursor_cell;
+layout(location = 3) flat in uint cell_index;
+// All shader stages share the complete Rust PushGrid layout.
+layout(push_constant) uniform Grid { uint cols; uint rows; float cell_width; float cell_height; float ascent; int offset_x; int offset_y; uint cursor; uint cursor_visible; uint selection_start; uint selection_end; uint cursor_style; uint selection_color; uint padding_x; uint padding_y; uint cursor_color; uint background_color; uint background_dense; } grid;
+vec4 unpack_color(uint c) { return vec4(float(c & 255u), float((c >> 8) & 255u), float((c >> 16) & 255u), 255.0) / 255.0; }
+void main() {
+    uint fg = cell_colors_flags.x;
+    uint bg = cell_colors_flags.y;
+    uint flags = cell_colors_flags.z;
+    uint stored_underline = cell_colors_flags.w;
+    bool is_cursor = is_cursor_cell != 0u;
+    float local_y = floor(gl_FragCoord.y) - cell_origin.y;
+    float local_x = floor(gl_FragCoord.x) - cell_origin.x;
+    uint index = cell_index;
+    bool selected = grid.selection_start != 0xffffffffu && index >= grid.selection_start && index <= grid.selection_end;
+    if (selected) bg = grid.selection_color;
+    // Most cells of a dense screen are plain: no decoration, no cursor.
+    bool decorated = (flags & 256u) == 0u && (flags & 48u) != 0u;
+    if (!decorated && !selected && !is_cursor) {
+        color = unpack_color(bg);
+        return;
+    }
+    if ((flags & 128u) != 0u) fg = (fg & 0x00fefefeu) >> 1u;
+    uint ch = uint(grid.cell_height);
+    // Mirrors underline_rows/strikethrough_rows/cursor_span in the renderer:
+    // one decoration row per 16 cell rows, at least one; thin cursors are double.
+    uint thick = max(ch >> 4u, 1u);
+    uint cursor_color = grid.cursor_color == 0xffffffffu ? fg : grid.cursor_color;
+    if (is_cursor && grid.cursor_style == 0u) bg = cursor_color;
+    color = unpack_color(bg);
+    bool paint = false;
+    if ((flags & 256u) == 0u) {
+        if ((flags & 16u) != 0u) {
+            uint style = (flags >> 9u) & 7u;
+            float bottom = float(ch) - local_y;
+            float band = float(thick);
+            if (style == 0u) paint = bottom <= band;
+            if (style == 1u) paint = bottom <= band || (bottom > 2.0 * band && bottom <= 3.0 * band);
+            if (style == 2u) {
+                uint lx = uint(local_x);
+                uint bottom_px = uint(bottom);
+                uint period = 6u * thick;
+                uint center = 3u * thick;
+                uint phase = lx % period;
+                uint wave = 3u * thick + 2u * (phase > center ? phase - center : center - phase);
+                paint = 3u * bottom_px > wave && 3u * bottom_px <= wave + 3u * thick;
+            }
+            if (style == 3u) paint = bottom <= band && uint(local_x) % (2u * thick) < thick;
+            if (style == 4u) paint = bottom <= band && uint(local_x) % (6u * thick) < 4u * thick;
+            uint underline_color = stored_underline == 0xffffffffu ? fg : stored_underline;
+            if ((flags & 128u) != 0u && stored_underline != 0xffffffffu) underline_color = (underline_color & 0x00fefefeu) >> 1u;
+            if (paint) color = unpack_color(underline_color);
+        }
+        if ((flags & 32u) != 0u && local_y >= float(ch / 2u - thick / 2u) && local_y < float(ch / 2u - thick / 2u + thick)) color = unpack_color(fg);
+    }
+    paint = false;
+    if (is_cursor && grid.cursor_style == 1u && local_y >= float(ch - 2u * thick)) paint = true;
+    if (is_cursor && grid.cursor_style == 2u && local_x < float(2u * thick)) paint = true;
+    if (is_cursor && grid.cursor_style == 3u && (local_x < float(thick) || local_y < float(thick) || local_x >= grid.cell_width - float(thick) || local_y >= grid.cell_height - float(thick))) paint = true;
+    if (paint) color = unpack_color(cursor_color);
+}
