@@ -354,6 +354,9 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
     while running {
         let cell_metrics = configured_metrics(&font, &config);
         let mut pending_resize = None;
+        // Presentation uses a different socket, so it cannot flush pending
+        // window hints or selection replies before the reactor sleeps.
+        connection.flush()?;
         // XKB/property replies can read X events into XCB while emptying the
         // socket. Drain that queue before sleeping on its file descriptor.
         let mut queued_event = connection.poll_for_event()?;
