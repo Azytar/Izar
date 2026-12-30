@@ -69,6 +69,7 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
     // Validate both flags before opening X11 or spawning a child.
     let debug_keyboard = perf::flag("AURA_DEBUG_KEYBOARD")?;
     let mut stats = perf::Perf::new(perf::flag("AURA_PERF")?);
+    stats.set_samples(perf::flag("AURA_PERF_SAMPLES")?);
     let termination = signals::Termination::new()?;
     let config_path = options.config_path.clone().or_else(AppConfig::config_path);
     let mut config = if let Some(path) = options.config_path.as_deref() {

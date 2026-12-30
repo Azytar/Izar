@@ -72,12 +72,21 @@ impl Samples {
             [50usize, 95, 99].map(|percentile| sorted[(retained * percentile).div_ceil(100) - 1]),
         ))
     }
+
+    /// The retained ring in insertion order; callers sort if they need to.
+    fn values(&self) -> impl Iterator<Item = Duration> + '_ {
+        let retained = self.count.min(RETAINED as u64) as usize;
+        self.values[..retained].iter().copied()
+    }
 }
 
 pub struct Perf {
     window_start: Option<Instant>,
     stages: [Samples; 17],
     render_calls: u64,
+    /// Keep every retained sample instead of only the interval summary.
+    samples: bool,
+    next_block: u64,
 }
 
 impl Perf {
@@ -86,7 +95,14 @@ impl Perf {
             window_start: enabled.then(Instant::now),
             stages: std::array::from_fn(|_| Samples::default()),
             render_calls: 0,
+            samples: false,
+            next_block: 0,
         }
+    }
+    /// Also prints every retained sample, for offline quantiles over the raw
+    /// data rather than the terminal's own ring summary.
+    pub fn set_samples(&mut self, samples: bool) {
+        self.samples = samples;
     }
     pub fn enabled(&self) -> bool {
         self.window_start.is_some()
@@ -148,6 +164,8 @@ impl Perf {
             self.add(stage, elapsed);
         }
     }
+    /// Emits one machine-parsable block per window so a benchmark can keep
+    /// every sample instead of only the terminal's summary line.
     pub fn maybe_report(&mut self) {
         let Some(start) = self.window_start else {
             return;
@@ -156,10 +174,21 @@ impl Perf {
         if elapsed < Duration::from_secs(5) {
             return;
         }
+        let block = self.next_block;
+        self.next_block += 1;
         eprintln!(
-            "aura perf: render_calls/s={:.2} host_intervals",
+            "aura perf: block={block} window_s={:.3} render_calls={} render_calls/s={:.2} host_intervals",
+            elapsed.as_secs_f64(),
+            self.render_calls,
             self.render_calls as f64 / elapsed.as_secs_f64()
         );
+        if self.samples {
+            for (name, samples) in NAMES.iter().zip(&mut self.stages) {
+                for value in samples.values() {
+                    eprintln!("aura perf-sample: {name} {:.3}", value.as_secs_f64() * 1000.0);
+                }
+            }
+        }
         for (name, samples) in NAMES.iter().zip(&mut self.stages) {
             if let Some((retained, quantiles)) = samples.summary() {
                 let [p50, p95, p99] = quantiles.map(|d| d.as_secs_f64() * 1000.0);
