@@ -13,6 +13,32 @@ import time
 from x11_daily_use import capture, run, wait_for, window_for
 
 
+def snapshot_layout():
+    """Capture the server keyboard layout so the suite can restore it.
+
+    The suite forces `us` variants while it runs; on a shared display
+    that must not silently replace the user's layout afterwards.
+    """
+    snapshot = {}
+    for line in run("setxkbmap", "-query").decode(errors="replace").splitlines():
+        if ":" in line:
+            key, value = line.split(":", 1)
+            snapshot[key.strip()] = value.strip()
+    return snapshot
+
+
+def restore_layout(snapshot):
+    args = ["setxkbmap"]
+    for flag, key in [("-rules", "rules"), ("-model", "model"), ("-layout", "layout"), ("-variant", "variant")]:
+        if snapshot.get(key):
+            args += [flag, snapshot[key]]
+    for option in snapshot.get("options", "").split(","):
+        if option:
+            args += ["-option", option]
+    if len(args) > 1:
+        run(*args)
+
+
 def main():
     for tool in ["xdotool", "setxkbmap", "xdpyinfo", "xwd", "magick"]:
         if not shutil.which(tool):
@@ -21,6 +47,7 @@ def main():
     if subprocess.run(["xdpyinfo"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode:
         print("SKIP: no live X11 display")
         return 77
+    saved_layout = snapshot_layout()
     binary = str(Path(sys.argv[1] if len(sys.argv) > 1 else "target/release/izar").resolve())
     selected = sys.argv[2] if len(sys.argv) > 2 else "all"
     with tempfile.TemporaryDirectory(prefix="izar-input-") as directory:
@@ -145,7 +172,7 @@ with open({str(keys)!r}, "wb", buffering=0) as output:
                     app.terminate()
                 app.wait(timeout=8)
                 os.close(descriptor)
-                run("setxkbmap", "-layout", "us", "-variant", "", "-option", "")
+                restore_layout(saved_layout)
     return 0
 
 
