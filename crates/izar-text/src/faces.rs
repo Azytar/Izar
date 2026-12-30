@@ -14,8 +14,11 @@ pub(super) fn load_at(path: &Path, index: usize) -> Result<FaceData, String> {
 }
 
 pub(super) fn style_source(family: &str, style: &str) -> Option<FaceSource> {
-    if Path::new(family).is_file() {
-        return Some((PathBuf::from(family), 0));
+    let family = family.trim();
+    // An explicit file must exist. Never let Fontconfig turn a missing
+    // path into the nearest installed face with the requested style.
+    if family.is_empty() || family.contains('/') || Path::new(family).is_file() {
+        return Font::resolve_family_face(family);
     }
     if let Some((path, index)) = Font::resolve_family_face(family)
         && style_attributes_match(&path, index, style)

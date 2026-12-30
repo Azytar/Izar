@@ -1642,6 +1642,20 @@ mod tests {
     }
 
     #[test]
+    fn missing_style_paths_never_fall_back_to_a_named_family() {
+        for path in [
+            "",
+            "  ",
+            "/nonexistent/izar-font.ttf",
+            "./missing/izar-font.otf",
+        ] {
+            for style in ["Bold", "Italic", "Bold Italic"] {
+                assert_eq!(faces::style_source(path, style), None, "{path:?} {style}");
+            }
+        }
+    }
+
+    #[test]
     fn explicit_style_faces_invalidate_cache_and_missing_faces_leave_it_intact() {
         let Some((mut font, path)) = style_face_fixture() else {
             eprintln!("skipped: Liberation Mono with real sibling style faces unavailable");
