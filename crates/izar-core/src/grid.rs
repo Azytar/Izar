@@ -279,6 +279,10 @@ impl Row {
         }
     }
 
+    pub fn hyperlink_at(&self, column: usize) -> Option<u32> {
+        self.hyperlinks.get(column).copied()
+    }
+
     pub fn underline_color_at(&self, column: usize) -> Option<u32> {
         self.underline_colors.get(column).copied()
     }

@@ -172,8 +172,9 @@ a `Ctrl+C` when a skew is detected.
   without it fall back to the XDG/user and standard system directory walk.
   Font files changed on disk are not watched; reload the config to pick
   up a replaced font file.
-- OSC 8 hyperlinks are parsed and stored, and OSC 52 writes are honoured, but
-  nothing opens a link on click.
+- OSC 8 hyperlinks open on Ctrl+click (http/https/mailto only, via
+  `xdg-open` with an argv array, never a shell); OSC 52 writes are honoured
+  subject to the security policy in the configuration.
 
 ## Daily use audit
 

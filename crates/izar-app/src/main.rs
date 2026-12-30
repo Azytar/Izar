@@ -3,6 +3,7 @@ mod config_reload;
 mod cursor_blink;
 mod enhanced_keys;
 mod frame_pacing;
+mod hyperlink;
 mod input;
 mod keyboard;
 mod mouse;
@@ -346,6 +347,11 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
     let mut last_click: Option<(u32, u8, SelectionPoint, u8)> = None;
     let mut pressed_keys = std::collections::HashMap::<u8, (u32, KeyButMask, bool)>::new();
     let mut last_mouse_report: Option<Vec<u8>> = None;
+    // xdg-open children spawned by Ctrl+click, reaped each loop pass.
+    let mut openers: Vec<std::process::Child> = Vec::new();
+    // True between a consumed Ctrl+click press and its release, so the
+    // release is consumed too instead of reaching the PTY or PRIMARY.
+    let mut link_click_consumed = false;
     let mut previous_title = terminal.title().to_owned();
     let mut last_host_properties: Option<izar_core::HostProperties> = None;
     let mut events = [libc::epoll_event { events: 0, u64: 0 }; 16];
@@ -592,8 +598,27 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
                             Event::ButtonPress(button) => {
                                 pointer_hidden = false;
                                 last_mouse_report = None;
+                                link_click_consumed = false;
                                 let modes = mouse_modes(&terminal, button.state);
-                                if modes.mouse_tracking == MouseTracking::Off
+                                if button.detail == 1
+                                    && button.state.contains(KeyButMask::CONTROL)
+                                    && open_hyperlink_at_click(
+                                        &terminal,
+                                        selection_point(
+                                            button.event_x,
+                                            button.event_y,
+                                            cell_metrics,
+                                            &terminal,
+                                            [config.window.padding_x, config.window.padding_y],
+                                        ),
+                                        &mut openers,
+                                        &mut link_click_consumed,
+                                    )
+                                {
+                                    // Ctrl+click on a link was handled (or
+                                    // refused); it neither starts a local
+                                    // selection nor reaches the application.
+                                } else if modes.mouse_tracking == MouseTracking::Off
                                     && matches!(button.detail, 4 | 5)
                                 {
                                     if button.detail == 4 {
@@ -672,6 +697,8 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
                             Event::ButtonRelease(button) => {
                                 last_mouse_report = None;
                                 let modes = mouse_modes(&terminal, button.state);
+                                let link_release =
+                                    button.detail == 1 && std::mem::take(&mut link_click_consumed);
                                 let local_release =
                                     button.detail == 1 && selection_anchor.is_some();
                                 // Only releasing the selecting button ends a drag.
@@ -683,7 +710,12 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
                                         set_autoscroll_timer(autoscroll_timer, false)?;
                                     }
                                 }
-                                if local_release || modes.mouse_tracking == MouseTracking::Off {
+                                if link_release {
+                                    // The press opened (or refused) a link;
+                                    // consume its release without side effects.
+                                } else if local_release
+                                    || modes.mouse_tracking == MouseTracking::Off
+                                {
                                     // Own the PRIMARY selection like any X11
                                     // client, so other applications can paste
                                     // the highlighted text with a middle click.
@@ -725,6 +757,7 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
                                     && (selection_override
                                         || terminal.modes().mouse_tracking == MouseTracking::Off);
                                 if !local_drag
+                                    && !link_click_consumed
                                     && matches!(
                                         modes.mouse_tracking,
                                         MouseTracking::Drag | MouseTracking::Motion
@@ -1221,6 +1254,7 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
         if pty.try_wait()?.is_some() {
             running = false;
         }
+        openers.retain_mut(|child| matches!(child.try_wait(), Ok(None)));
     }
     pty.close()?;
     Ok(())
@@ -2217,6 +2251,38 @@ enum SelectionKind {
     Cell,
     Word,
     Line,
+}
+
+/// Ctrl+click on a hyperlink cell: opens allowlisted URIs and reports the
+/// click as handled either way, so a refused link cannot fall through to
+/// selection or PTY mouse reporting. Returns false when no link is there.
+fn open_hyperlink_at_click(
+    terminal: &Terminal,
+    point: SelectionPoint,
+    openers: &mut Vec<std::process::Child>,
+    link_click_consumed: &mut bool,
+) -> bool {
+    let Some(uri) = terminal
+        .hyperlink_at_line(point.line, point.column)
+        .map(str::to_owned)
+    else {
+        return false;
+    };
+    *link_click_consumed = true;
+    if !hyperlink::is_openable_uri(&uri) {
+        eprintln!("izar: refusing to open hyperlink with an unsupported URI");
+        return true;
+    }
+    match hyperlink::spawn_open(&uri) {
+        Ok(child) => {
+            openers.push(child);
+            true
+        }
+        Err(error) => {
+            eprintln!("izar: cannot open hyperlink: {error}");
+            true
+        }
+    }
 }
 
 fn selection_point(

@@ -243,6 +243,13 @@ impl Terminal {
         self.hyperlinks.get(&id).map(String::as_str)
     }
 
+    /// Hyperlink URI at an absolute buffer line, so hit-testing stays
+    /// correct while the viewport is scrolled into history.
+    pub fn hyperlink_at_line(&self, line: u64, column: usize) -> Option<&str> {
+        let id = self.active_grid().row_at_line(line)?.hyperlink_at(column)?;
+        self.hyperlinks.get(&id).map(String::as_str)
+    }
+
     /// Returns pending OSC 52 writes. Reads are denied so child processes cannot inspect host data.
     pub fn take_clipboard_requests(&mut self) -> Vec<Osc52Write> {
         self.clipboard_requests.drain(..).collect()
@@ -2924,6 +2931,21 @@ mod tests {
         assert!(terminal.hyperlinks.is_empty());
         feed(&mut terminal, b"\x1b]8;;https://two.example\x1b\\c");
         assert_eq!(terminal.hyperlink_at(0, 0), Some("https://two.example"));
+    }
+
+    #[test]
+    fn hyperlink_at_line_tracks_content_scrolled_into_history() {
+        let mut terminal = terminal(8, 2);
+        feed(
+            &mut terminal,
+            b"\x1b]8;;https://history.example\x1b\\link\x1b]8;;\x1b\\\r\nbbb\r\nccc",
+        );
+        // Line 0 is in scrollback now; absolute-line lookup still finds it.
+        assert_eq!(
+            terminal.hyperlink_at_line(0, 1),
+            Some("https://history.example")
+        );
+        assert_eq!(terminal.hyperlink_at_line(1, 0), None);
     }
 
     #[test]

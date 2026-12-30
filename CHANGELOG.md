@@ -142,6 +142,9 @@ per commit.
   word/line selection covers both whole words, and a rejected OSC 8 URI
   ends the current link instead of extending the previous one (ids are now
   pruned when the 4096 cap is reached and on RIS).
+- OSC 8 hyperlinks are no longer inert: Ctrl+click opens http, https and
+  mailto targets through `xdg-open` (argv execution, no shell; other
+  schemes are refused), consuming the whole click gesture.
 - Changing `window.present_mode` in a live config reload now recreates the
   swapchain immediately instead of applying the mode only after an
   unrelated resize or surface loss.
