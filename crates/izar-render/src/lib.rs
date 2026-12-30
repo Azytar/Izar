@@ -19,6 +19,15 @@ mod wsi_tests;
 
 use damage::{DamageJournal, PendingDamage, Update};
 
+fn package_version() -> u32 {
+    vk::make_api_version(
+        0,
+        env!("CARGO_PKG_VERSION_MAJOR").parse().unwrap(),
+        env!("CARGO_PKG_VERSION_MINOR").parse().unwrap(),
+        env!("CARGO_PKG_VERSION_PATCH").parse().unwrap(),
+    )
+}
+
 const FRAMES: usize = 2;
 const ATLAS_SIZE: u32 = 1024;
 const MAX_COLS: usize = MAX_GRID_COLUMNS;
@@ -664,7 +673,7 @@ impl OffscreenRenderer {
         let app_name = CString::new("izar-offscreen").expect("static string has no nul");
         let app = vk::ApplicationInfo::default()
             .application_name(&app_name)
-            .application_version(vk::make_api_version(0, 0, 1, 0))
+            .application_version(package_version())
             .api_version(vk::API_VERSION_1_3);
         let instance = unsafe {
             entry.create_instance(
@@ -1254,9 +1263,9 @@ impl Renderer {
         let app_name = CString::new("izar").expect("static string has no nul");
         let app = vk::ApplicationInfo::default()
             .application_name(&app_name)
-            .application_version(vk::make_api_version(0, 0, 1, 0))
+            .application_version(package_version())
             .engine_name(&app_name)
-            .engine_version(vk::make_api_version(0, 0, 1, 0))
+            .engine_version(package_version())
             .api_version(vk::API_VERSION_1_3);
         let extensions = [
             ash::khr::surface::NAME.as_ptr(),

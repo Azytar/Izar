@@ -43,9 +43,30 @@ fn workspace_versions_changelog_and_binary_agree() {
             "{member} drifted from {version}"
         );
     }
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_izar"))
+        .arg("--version")
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    assert_eq!(
+        String::from_utf8(output.stdout).unwrap().trim(),
+        format!("izar {version}")
+    );
+
     let changelog = workspace_file("CHANGELOG.md");
+    let mut headings = std::collections::HashSet::new();
+    for heading in changelog
+        .lines()
+        .filter_map(|line| line.strip_prefix("## ["))
+    {
+        let (label, _) = heading.split_once(']').expect("unclosed version heading");
+        assert!(
+            headings.insert(label),
+            "duplicate changelog entry for {label}"
+        );
+    }
     assert!(
-        changelog.contains(&format!("## [{version}]")),
+        headings.contains(version),
         "CHANGELOG must contain an entry for version {version}"
     );
     let readme = workspace_file("README.md");

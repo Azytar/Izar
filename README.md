@@ -6,10 +6,9 @@ a Vulkan renderer.
 
 ## Status
 
-Version 0.1.0: the terminal core, text stack, PTY supervision, and Vulkan
-renderer are implemented and tested, including offscreen GPU readback
-assertions that run as part of `cargo test` on machines with a usable Vulkan
-device.
+**Version 0.2.0 is in development.** This branch includes live configuration
+reload, Fontconfig fallback, a higher-contrast dark palette and recovery
+from a lost XCB surface. No release date has been set.
 
 See `CHANGELOG.md` for the validated scope and known limitations,
 `docs/ARCHITECTURE.md` for how the crates fit together, and
@@ -17,13 +16,12 @@ See `CHANGELOG.md` for the validated scope and known limitations,
 
 ## Requirements
 
-- Linux with a Vulkan 1.3 device exposing `dynamicRendering` and
-  `synchronization2` (for example Mesa RADV/ANV).
-- A monospace font. Resolution order: explicit path, family name search in
-  `/usr/share/fonts` and `/usr/local/share/fonts`, then well-known system
-  paths (`DejaVuSansMono`, `LiberationMono`, `NotoSansMono`). CJK, emoji,
-  and symbol fallback faces load on demand from standard Noto paths when
-  present.
+- Linux with a Vulkan 1.3 device exposing `dynamicRendering`,
+  `synchronization2` and `shaderDemoteToHelperInvocation` (for example Mesa RADV/ANV).
+- A monospace font. An explicit file path takes precedence. Family names
+  resolve through Fontconfig when available, with a directory search and
+  built-in monospace candidates as fallbacks. Emoji, CJK and symbol faces
+  load on demand.
 - X11 with XKB; development libraries `libxkbcommon`, `libxkbcommon-x11`,
   and `libxcb-xkb` are required to link the keyboard backend.
 - Build tools: `cargo` (1.88+), `glslc` for shader compilation.
@@ -129,6 +127,11 @@ its focused shape after window-manager keyboard grabs.
 
 ## Testing
 
+The [Rust workflow](.github/workflows/rust.yml) checks formatting, Clippy,
+workspace tests, Vulkan readback and the release build. It runs X11 tests
+on isolated Xvfb displays. Set `IZAR_TEST_X11=1` only on a dedicated
+display to exercise surface recovery in the renderer tests.
+
 ```sh
 cargo test --locked   # Includes GPU readback assertions
 ./tests/e2e_shell_smoke.sh target/release/izar
@@ -142,7 +145,7 @@ python3 tests/x11_pointer_settings.py target/release/izar
 `cargo test` runs the GPU readback suite as part of the normal run. It prints a
 skip reason on a machine without a usable Vulkan device rather than being
 `#[ignore]`d, because a skipped assertion is how the push-constant layout bug
-in `docs/CHANGELOG` went unnoticed.
+in [the changelog](CHANGELOG.md) went unnoticed.
 
 `tests/e2e_shell_smoke.sh` drives the real binary on a live X display and
 checks the milestone end to end: typed keys reach `/bin/bash`, output comes back
@@ -161,6 +164,7 @@ a `Ctrl+C` when a skew is detected.
 
 - **X11 only.** The window backend is X11; there is no Wayland frontend yet.
   `izar --doctor` reports which displays are visible.
+- **Device loss is fatal.** Surface recovery retries once before the next successful presentation.
 - **No IME.** Composing text through an input method is not implemented, so
   CJK input relies on the input method's own commit path reaching the X
   keyboard events.

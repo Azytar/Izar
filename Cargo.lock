@@ -173,7 +173,7 @@ dependencies = [
 
 [[package]]
 name = "izar-app"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "as-raw-xcb-connection",
  "ash",
@@ -191,7 +191,7 @@ dependencies = [
 
 [[package]]
 name = "izar-config"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "dirs",
  "izar-core",
@@ -202,7 +202,7 @@ dependencies = [
 
 [[package]]
 name = "izar-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "izar-text",
  "proptest",
@@ -213,7 +213,7 @@ dependencies = [
 
 [[package]]
 name = "izar-pty"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "izar-core",
  "libc",
@@ -221,7 +221,7 @@ dependencies = [
 
 [[package]]
 name = "izar-render"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "ash",
  "bytemuck",
@@ -233,7 +233,7 @@ dependencies = [
 
 [[package]]
 name = "izar-text"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "fontconfig",
  "proptest",

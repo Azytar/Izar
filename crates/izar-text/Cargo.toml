@@ -1,6 +1,6 @@
 [package]
 name = "izar-text"
-version = "0.1.0"
+version = "0.2.0"
 description = "Font discovery, shaping, rasterization, glyph cache, and atlas management for IZAR Terminal"
 edition.workspace = true
 license.workspace = true

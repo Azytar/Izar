@@ -1,6 +1,6 @@
 [package]
 name = "izar-render"
-version = "0.1.0"
+version = "0.2.0"
 description = "Terminal cell, glyph, and decoration drawing over the IZAR Vulkan backend"
 edition.workspace = true
 license.workspace = true

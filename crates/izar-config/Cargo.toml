@@ -1,6 +1,6 @@
 [package]
 name = "izar-config"
-version = "0.1.0"
+version = "0.2.0"
 description = "TOML configuration discovery, validation, and terminal geometry for IZAR Terminal"
 edition.workspace = true
 license.workspace = true

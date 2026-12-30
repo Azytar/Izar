@@ -12,14 +12,32 @@ Release rules going forward:
 
 - `0.1.0` is the initial release.
 - `0.1.x` receives compatible bug fixes only.
-- `0.2.0` is the next step for compatible feature additions (for example a
-  TOML configuration file or font configuration).
+- `0.2.0` includes new features such as live configuration reload.
 - `1.0.0` marks a stable public API.
 
 A version represents a release, not a commit; versions are not incremented
 per commit.
 
-## [Unreleased]
+## [0.2.0] - Unreleased
+
+### Highlights
+
+- The default dark theme improves text and ANSI contrast. Existing colour
+  overrides still take precedence.
+- Fontconfig lookups preserve collection indices and check glyph coverage
+  before allocating fallback slots. Italic requests also find Oblique faces.
+- Izar retries discarded frames and can rebuild a lost XCB surface on the
+  current device. A second loss before successful presentation, or loss of
+  the device itself, stops the renderer.
+- Swapchain reuse accounts for colour space, transform, composite alpha and
+  the requested image count. A failed rebuild releases partial resources.
+- The Rust CI workflow checks the workspace, Vulkan readback with Lavapipe
+  and native X11 behaviour on isolated Xvfb displays.
+
+### Renderer API
+
+- Rust callers of `Renderer::new` must now use an unsafe block and keep the
+  XCB connection alive until the renderer has been dropped.
 
 ### Performance
 
@@ -467,6 +485,11 @@ per commit.
 
 ## [0.1.0] - 2026-10-06
 
+Initial technical release: a GPU terminal emulator with its own VT stack,
+Vulkan 1.3 renderer, and X11 frontend, validated as described below.
+
+### Configuration and fonts
+
 - Typed TOML configuration loaded once at startup from `~/.config/aura/config.toml`.
 - Configurable font family and size with validation (6-72 px).
 - Runtime font zoom: `Ctrl+Plus` / `Ctrl+Minus` adjust the live size by
@@ -482,11 +505,6 @@ per commit.
 - Fallback family names loaded on demand when the primary face lacks a glyph.
 - Per-style face overrides parsed from config (bold, italic, bold-italic).
 - Benchmarks for font metrics and glyph cache behavior across sizes.
-
-## [0.1.0] - 2026-10-06
-
-Initial technical release: a GPU terminal emulator with its own VT stack,
-Vulkan 1.3 renderer, and X11 frontend, validated as described below.
 
 ### Added
 
@@ -529,7 +547,7 @@ Vulkan 1.3 renderer, and X11 frontend, validated as described below.
   shell-marker state is capacity bounded, and glyph atlas uploads are
   dimension and bounds validated before reaching the GPU.
 
-## Known limitations
+### Known limitations at 0.1.0
 
 - Coverage-guided fuzzing is not available in this environment (stable
   toolchain only); plain libFuzzer mutation runs pass without crashes.

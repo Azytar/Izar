@@ -1,6 +1,6 @@
 [package]
 name = "izar-pty"
-version = "0.1.0"
+version = "0.2.0"
 description = "Linux pseudoterminal allocation, child-process supervision, and window-size propagation"
 edition.workspace = true
 license.workspace = true
