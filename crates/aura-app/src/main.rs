@@ -819,14 +819,16 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
                         last_winsize,
                         &mut last_host_properties,
                     );
-                    // A larger cap keeps the pts from backpressuring the
-                    // writer between frames (HN-EXP-006: +40% ingest under a
-                    // corpus flood); X11 and render are still serviced after
+                    // A byte budget, not a read count, keeps the pts from
+                    // backpressuring the writer between frames (HN-EXP-006,
+                    // HN-EXP-007); X11 and render are still serviced after
                     // this bounded drain.
-                    for _ in 0..64 {
+                    let mut drained = 0usize;
+                    while drained < 256 * 1024 {
                         match pty.read(&mut buffer) {
                             Ok(0) => break,
                             Ok(length) => {
+                                drained += length;
                                 last_mouse_report = None;
                                 if length > 0 {
                                     pty_pending.get_or_insert_with(std::time::Instant::now);
