@@ -79,8 +79,21 @@ while True:
                     wait_for(lambda: run("xdotool", "getwindowname", window).strip().startswith(b"SIZE:"), "window resize did not reach PTY")
                     run("xdotool", "key", "ctrl+plus")
                     if perf == "1":
-                        stages = ["parse", "font_resize", "window_resize", "zoom_reflow", "frame_total", "prepare", "fence_wait", "acquire", "upload", "record_submit", "present_call", "surface_rebuild"]
-                        wait_for(lambda: all(f"izar perf: {stage} n=" in log_path.read_text() for stage in stages), "missing performance stages", timeout=12)
+                        stages = [
+                            "pty_read", "parse", "font_resize", "window_resize", "zoom_reflow",
+                            "frame_total", "prepare", "fence_wait", "acquire", "upload",
+                            "record_submit", "present_call", "surface_rebuild",
+                        ]
+
+                        def complete_report():
+                            text = log_path.read_text()
+                            return all(
+                                f"izar perf: {stage} n=" in text
+                                and f"izar perf-total: {stage} total_ms=" in text
+                                for stage in stages
+                            )
+
+                        wait_for(complete_report, "missing performance stages or totals", timeout=12)
                     assert received.read_bytes() == expected, received.read_bytes()
                 except Exception:
                     log.flush()

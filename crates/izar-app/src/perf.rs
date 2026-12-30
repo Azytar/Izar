@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 use izar_render::{GpuFrameTimings, RenderTimings};
 
 const RETAINED: usize = 256;
-const NAMES: [&str; 17] = [
+const NAMES: [&str; 18] = [
     "parse",
     "font_resize",
     "window_resize",
@@ -22,6 +22,7 @@ const NAMES: [&str; 17] = [
     "gpu_frame",
     "gpu_render",
     "gpu_transfer",
+    "pty_read",
 ];
 
 pub fn flag(name: &str) -> Result<bool, std::io::Error> {
@@ -59,6 +60,7 @@ struct Samples {
     count: u64,
     next: usize,
     maximum: Duration,
+    total: Duration,
 }
 
 impl Default for Samples {
@@ -68,6 +70,7 @@ impl Default for Samples {
             count: 0,
             next: 0,
             maximum: Duration::ZERO,
+            total: Duration::ZERO,
         }
     }
 }
@@ -78,6 +81,7 @@ impl Samples {
         self.next = (self.next + 1) % RETAINED;
         self.count = self.count.saturating_add(1);
         self.maximum = self.maximum.max(value);
+        self.total += value;
     }
 
     fn summary(&self) -> Option<(usize, [Duration; 3])> {
@@ -102,7 +106,7 @@ impl Samples {
 
 pub struct Perf {
     window_start: Option<Instant>,
-    stages: [Samples; 17],
+    stages: [Samples; NAMES.len()],
     render_calls: u64,
     /// Keep every retained sample instead of only the interval summary.
     samples: bool,
@@ -220,6 +224,10 @@ impl Perf {
                     samples.count,
                     samples.maximum.as_secs_f64() * 1000.0
                 );
+                eprintln!(
+                    "izar perf-total: {name} total_ms={:.3}",
+                    samples.total.as_secs_f64() * 1000.0
+                );
             }
             *samples = Samples::default();
         }
@@ -296,6 +304,7 @@ mod tests {
         assert_eq!(samples.count, 301);
         assert_eq!(samples.summary(), Some((256, [us(172), us(288), us(298)])));
         assert_eq!(samples.maximum, us(10_000));
+        assert_eq!(samples.total, us(55_150));
     }
     #[test]
     fn unreached_stages_have_no_samples() {
@@ -307,7 +316,7 @@ mod tests {
         });
         assert_eq!(perf.stages[5].count, 1);
         assert_eq!(perf.stages[7].count, 1);
-        for index in [0, 1, 2, 3, 4, 6, 8, 9, 10, 11, 14, 15, 16] {
+        for index in (0..NAMES.len()).filter(|&index| index != 5 && index != 7) {
             assert_eq!(perf.stages[index].count, 0);
         }
         let mut off = Perf::new(false);

@@ -846,7 +846,10 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
                     // this bounded drain.
                     let mut drained = 0usize;
                     while drained < 256 * 1024 {
-                        match pty.read(&mut buffer) {
+                        let started = stats.start();
+                        let read = pty.read(&mut buffer);
+                        stats.finish("pty_read", started);
+                        match read {
                             Ok(0) => break,
                             Ok(length) => {
                                 drained += length;
