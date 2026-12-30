@@ -80,7 +80,7 @@ Two further dense-path edits were tried and rejected:
 - **D, specialized pipelines**: the dense background path is already the
   specialization, and it is the slow one. Splitting text into ASCII and
   complex paths would not target the measured cost: the full glyph grid is
-  ~5.3 ns per glyph instance, which is the atlas sample plus the fragment
+  ~130 ns per glyph instance, which is the atlas sample plus the fragment
   discard path (`reports/hypernova/shaders.md`), not the script branch.
 - **E, alternative damage representation**: the 2-row damage numbers above
   show the damage path works (a two-row scissor drops the full glyph grid
