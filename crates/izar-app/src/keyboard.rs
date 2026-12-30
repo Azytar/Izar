@@ -238,11 +238,26 @@ impl Keyboard {
     }
 }
 
+/// Upper bound for one Compose result. Custom tables can legitimately
+/// produce long strings; this bound only rejects pathological entries.
+const MAX_COMPOSED_BYTES: usize = 4096;
+
 fn composed_bytes(state: &keymap::compose::State) -> Option<Vec<u8>> {
-    let mut bytes = [0u8; 257];
-    // SAFETY: state owns a valid compose handle; bytes is writable and its
-    // length includes NUL space. Custom Compose strings can exceed the buffer:
-    // validate the returned required length before indexing or decoding it.
+    // SAFETY: state owns a valid compose handle, and passing NULL with a
+    // zero size is the documented way to query the required length.
+    let needed = unsafe {
+        keymap::ffi::compose::xkb_compose_state_get_utf8(
+            state.get_raw_ptr(),
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if needed <= 0 || needed as usize > MAX_COMPOSED_BYTES {
+        return None;
+    }
+    let mut bytes = vec![0u8; needed as usize + 1];
+    // SAFETY: state owns a valid compose handle; bytes is writable and
+    // sized for the string plus its NUL terminator as reported above.
     let len = unsafe {
         keymap::ffi::compose::xkb_compose_state_get_utf8(
             state.get_raw_ptr(),
@@ -250,7 +265,7 @@ fn composed_bytes(state: &keymap::compose::State) -> Option<Vec<u8>> {
             bytes.len(),
         )
     };
-    if len <= 0 || len as usize >= bytes.len() {
+    if len <= 0 || len as usize > needed as usize {
         return None;
     }
     let text = std::str::from_utf8(&bytes[..len as usize]).ok()?;
@@ -275,6 +290,26 @@ fn device_state(
         return Err(io::Error::other("cannot create XKB keyboard state"));
     }
     Ok(state)
+}
+
+/// Spacing accent for a dead keysym, used when no Compose sequence can
+/// consume it (no table loaded, or the sequence was cancelled).
+fn dead_key_spacing(sym: u32) -> Option<&'static str> {
+    Some(match sym {
+        0xfe50 => "`",       // dead_grave
+        0xfe51 => "\u{b4}",  // dead_acute
+        0xfe52 => "\u{2c6}", // dead_circumflex
+        0xfe53 => "\u{2dc}", // dead_tilde
+        0xfe54 => "\u{af}",  // dead_macron
+        0xfe55 => "\u{2d8}", // dead_breve
+        0xfe56 => "\u{2da}", // dead_abovering
+        0xfe57 => "\u{a8}",  // dead_dieresis
+        0xfe58 => "\u{2dd}", // dead_doubleacute
+        0xfe59 => "\u{2c7}", // dead_caron
+        0xfe5a => "\u{b8}",  // dead_cedilla
+        0xfe5b => "\u{2db}", // dead_ogonek
+        _ => return None,
+    })
 }
 
 pub fn translate_key(
@@ -357,7 +392,14 @@ pub fn translate_key(
         _ => {
             let text = keymap::keysym_to_utf8(keymap::Keysym::new(sym));
             if text.is_empty() {
-                return None;
+                // No Compose table (or no sequence): a dead key still
+                // produces its spacing accent instead of vanishing.
+                // Ctrl/Alt combinations keep their previous empty result;
+                // the compose layer resets on them for the same reason.
+                if ctrl || alt {
+                    return None;
+                }
+                return dead_key_spacing(sym).map(str::as_bytes).map(<[u8]>::to_vec);
             }
             text.into_bytes()
         }
@@ -604,6 +646,71 @@ mod tests {
         assert_eq!(
             keyboard.bytes('e' as u32, modifiers, modes),
             Some(vec![b'e'])
+        );
+    }
+
+    #[test]
+    fn dead_keys_emit_spacing_accents_without_a_compose_table() {
+        let none = KeyButMask::default();
+        assert_eq!(
+            translate_key(0xfe51, none, false, false),
+            Some("\u{b4}".as_bytes().to_vec())
+        );
+        assert_eq!(
+            translate_key(0xfe50, none, false, false),
+            Some(b"`".to_vec())
+        );
+        // Ctrl/Alt remain empty, as before, rather than emitting accents.
+        assert_eq!(
+            translate_key(0xfe51, KeyButMask::CONTROL, false, false),
+            None
+        );
+        assert_eq!(translate_key(0xfe51, KeyButMask::MOD1, false, false), None);
+        assert_eq!(translate_key(0xfe5c, none, false, false), None);
+    }
+
+    #[test]
+    fn composed_strings_near_the_library_limit_round_trip() {
+        // libxkbcommon itself rejects table entries whose result is at
+        // least 256 bytes (verified against the C API: the sequence then
+        // reports Nothing), so 250 bytes is the reachable near-limit case;
+        // the two-pass read in composed_bytes must return it intact.
+        let context = keymap::Context::new(keymap::CONTEXT_NO_FLAGS);
+        let map = keymap::Keymap::new_from_names(
+            &context,
+            "",
+            "",
+            "us",
+            "",
+            None,
+            keymap::KEYMAP_COMPILE_NO_FLAGS,
+        )
+        .unwrap();
+        let long = "a".repeat(250);
+        let table = keymap::compose::Table::new_from_buffer(
+            &context,
+            format!("<dead_acute> <e> : \"{long}\"\n"),
+            "C.UTF-8",
+            keymap::compose::FORMAT_TEXT_V1,
+            keymap::compose::COMPILE_NO_FLAGS,
+        )
+        .unwrap();
+        let mut keyboard = Keyboard {
+            #[cfg(debug_assertions)]
+            debug: false,
+            state: keymap::State::new(&map),
+            compose: Some(keymap::compose::State::new(
+                &table,
+                keymap::compose::STATE_NO_FLAGS,
+            )),
+            context,
+        };
+        let modifiers = KeyButMask::default();
+        let modes = izar_core::Modes::default();
+        assert_eq!(keyboard.bytes(0xfe51, modifiers, modes), None);
+        assert_eq!(
+            keyboard.bytes('e' as u32, modifiers, modes),
+            Some(vec![b'a'; 250])
         );
     }
 
