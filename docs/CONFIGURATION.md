@@ -123,10 +123,13 @@ when the application has disabled echo; application output schedules its own fra
 
 ## Fonts and text
 
-Font names search `$XDG_DATA_HOME/fonts` (default `~/.local/share/fonts`),
-`~/.fonts`, `/usr/local/share/fonts` and `/usr/share/fonts`. Explicit file paths
-take precedence. Fontconfig aliases and rules are not evaluated. Style faces and
-fallback families use the same discovery; fallback preserves the primary grid.
+Explicit file paths take precedence and must exist. Family names resolve
+through Fontconfig first (aliases and user rules honoured, loaded lazily at
+runtime), then `$XDG_DATA_HOME/fonts` (default `~/.local/share/fonts`),
+`~/.fonts`, `/usr/local/share/fonts` and `/usr/share/fonts`. Style faces and
+fallback families use the same discovery, and a codepoint no built-in
+fallback covers is matched through Fontconfig by charset on demand;
+fallback preserves the primary grid metrics.
 
 `colors.cursor` overrides the block, bar and underline paint. With no override,
 the cursor uses the effective cell foreground. Unfocused windows show a steady

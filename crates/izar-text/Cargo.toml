@@ -14,6 +14,7 @@ name = "glyph_workloads"
 harness = false
 
 [dependencies]
+fontconfig = { version = "0.11", features = ["dlopen"] }
 rustybuzz = "0.20.1"
 swash = "0.2.10"
 unicode-script = "0.5.8"

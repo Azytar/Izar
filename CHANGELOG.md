@@ -107,6 +107,13 @@ per commit.
 
 ### Added
 
+- Fontconfig, loaded at runtime, now resolves font families and styles
+  (aliases and user rules honoured) before the built-in directory walk,
+  and supplies on-demand fallback faces by charset for scripts the
+  built-in candidates do not cover. Explicit font paths must now exist
+  instead of silently substituting an unrelated face, and a proportional
+  family named in config falls back to a monospace default instead of
+  failing startup.
 - Benchmark launcher `--current-session` reuses the desktop X11/XWayland display
   and driver environment, with focus-checked input and best-effort focus restore.
   Reports record GL renderer/Vulkan device inventories and use light median

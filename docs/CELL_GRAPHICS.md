@@ -123,7 +123,9 @@ the primary .notdef glyph. The fallback set now includes available DejaVu
 Sans Mono (or DejaVu Sans when Mono is absent) after the existing specialist
 fonts. Configured priority, the eight-face bound and primary cell metrics
 are preserved. The fix needs a covering font installed; it does not bundle
-fonts or add Fontconfig discovery.
+fonts. Fontconfig discovery was added later (see `docs/CONFIGURATION.md`):
+families and styles resolve through Fontconfig when available, and any
+codepoint still uncovered is matched by charset on demand.
 
 The regression fails before this addition and passes afterward for both
 reference families. Tests require actual cmap coverage before checking ink,

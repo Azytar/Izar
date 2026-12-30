@@ -33,6 +33,13 @@ pub(super) fn style_path(family: &str, style: &str) -> Option<PathBuf> {
             return Some(path);
         }
     }
+    // Fontconfig knows the family's real style faces wherever they live;
+    // accept its answer only when the face actually carries the style.
+    if let Some((path, _)) = super::fc_find_family(family, Some(style))
+        && style_attributes_match(&path, style)
+    {
+        return Some(path);
+    }
     None
 }
 

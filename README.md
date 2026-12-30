@@ -167,9 +167,11 @@ a `Ctrl+C` when a skew is detected.
 - **No input-to-present latency instrumentation.** Opt-in host stage timings
   do not establish when an image reaches the screen.
 - **No subpixel antialiasing.** Hyperlink text has no distinct automatic style.
-- **No fontconfig discovery.** Fonts are found in XDG/user and standard system
-  directories; fonts outside them need an explicit path. Fontconfig aliases and
-  rules are not evaluated.
+- **Fontconfig is honoured when libfontconfig is available at runtime.**
+  Families, aliases and styles resolve through Fontconfig first; hosts
+  without it fall back to the XDG/user and standard system directory walk.
+  Font files changed on disk are not watched; reload the config to pick
+  up a replaced font file.
 - OSC 8 hyperlinks are parsed and stored, and OSC 52 writes are honoured, but
   nothing opens a link on click.
 

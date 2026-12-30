@@ -165,6 +165,11 @@ pub struct Font {
     fallbacks: Vec<FaceData>,
     fallbacks_discovered: bool,
     fallback_paths: Vec<PathBuf>,
+    // On-demand Fontconfig faces: char -> face id (None = no match), and
+    // path -> face id so one file is never loaded twice. Cleared together
+    // with `fallbacks` by set_fallback_families.
+    fc_char_faces: HashMap<char, Option<u8>>,
+    fc_path_faces: HashMap<PathBuf, u8>,
     size: f32,
     metrics: CellMetrics,
     atlas_size: u32,
@@ -226,6 +231,10 @@ impl Font {
     }
 
     pub fn load(path: Option<&Path>, size: f32) -> Result<Self, String> {
+        Self::load_at(path, 0, size)
+    }
+
+    fn load_at(path: Option<&Path>, face_index: usize, size: f32) -> Result<Self, String> {
         let size = clamp_font_size(size);
         let path = path
             .map(Path::to_path_buf)
@@ -236,16 +245,18 @@ impl Font {
             })?;
         let bytes =
             fs::read(&path).map_err(|error| format!("cannot read {}: {error}", path.display()))?;
-        let metrics = compute_metrics(&bytes, 0, size)
+        let metrics = compute_metrics(&bytes, face_index, size)
             .ok_or_else(|| format!("invalid font: {}", path.display()))?;
         Ok(Self {
             bytes,
-            face_index: 0,
+            face_index,
             styles: faces::load_styles(&path),
             primary_path: path,
             fallbacks: Vec::new(),
             fallbacks_discovered: false,
             fallback_paths: Vec::new(),
+            fc_char_faces: HashMap::new(),
+            fc_path_faces: HashMap::new(),
             size,
             metrics,
             atlas_size: DEFAULT_ATLAS_SIZE,
@@ -327,28 +338,65 @@ impl Font {
 
     /// Resolves a font family name or filesystem path to a concrete font file.
     ///
-    /// Explicit paths take precedence, then user fonts, then system directories.
-    /// This is directory discovery; fontconfig aliases and rules are not evaluated.
+    /// Explicit existing paths take precedence. Family names go through
+    /// Fontconfig first (aliases, user configuration, coverage rules),
+    /// then the built-in directory walk for hosts without Fontconfig.
     pub fn resolve_family_path(family: &str) -> Option<PathBuf> {
+        Self::resolve_family_face(family).map(|(path, _)| path)
+    }
+
+    fn resolve_family_face(family: &str) -> Option<(PathBuf, usize)> {
+        let family = family.trim();
+        if family.is_empty() {
+            return None;
+        }
         let candidate = PathBuf::from(family);
         if candidate.is_file() {
-            return Some(candidate);
+            return Some((candidate, 0));
+        }
+        // A path-like family that does not exist names a missing file, not
+        // a family to approximate; never substitute an unrelated face.
+        if family.contains('/') {
+            return None;
+        }
+        if let Some(found) = fc_find_family(family, None) {
+            return Some(found);
         }
         font_search_roots()
             .iter()
             .find_map(|root| search_font_dir(root, family))
+            .map(|path| (path, 0))
     }
 
-    /// Loads a font by family name or explicit path, falling back to the
-    /// system monospace search when the name cannot be resolved.
+    /// Loads a font by family name or explicit path.
+    ///
+    /// A family whose resolved face is unusable as a terminal font (for
+    /// example a proportional face named by a generic family) falls back
+    /// to the built-in monospace candidates instead of failing startup.
+    /// An explicit path must exist and be usable, or the error names it.
     /// The requested size is clamped by [`clamp_font_size`], same as `load`.
     pub fn load_with_family(family: &str, size: f32) -> Result<Self, String> {
-        let path = Self::resolve_family_path(family)
-            .or_else(default_font_path)
-            .ok_or_else(|| {
-                format!("no font found for family '{family}'; pass a path or install the font")
-            })?;
-        Self::load(Some(&path), size)
+        if family.contains('/') {
+            return Self::load_at(Some(Path::new(family)), 0, size);
+        }
+        let mut failure = None;
+        if let Some((path, index)) = Self::resolve_family_face(family) {
+            match Self::load_at(Some(&path), index, size) {
+                Ok(font) => return Ok(font),
+                Err(error) => failure = Some(error),
+            }
+        }
+        for path in default_font_paths() {
+            if let Ok(font) = Self::load_at(Some(&path), 0, size) {
+                return Ok(font);
+            }
+        }
+        Err(format!(
+            "no usable font for family '{family}'; pass a path or install the font{}",
+            failure.map_or(String::new(), |error| format!(
+                " (resolved face failed: {error})"
+            ))
+        ))
     }
 
     /// Configured families precede system fallbacks, with a fixed face budget.
@@ -363,6 +411,8 @@ impl Font {
         }
         self.fallbacks.clear();
         self.fallbacks_discovered = false;
+        self.fc_char_faces.clear();
+        self.fc_path_faces.clear();
         self.invalidate_atlas();
     }
 
@@ -656,6 +706,31 @@ impl Font {
         false
     }
 
+    // Loads (once per codepoint) the Fontconfig face covering `ch` and
+    // returns its face id. Bounded by the same fallback budget and caches;
+    // a miss is cached too, so uncovered codepoints cost one query each.
+    fn load_fontconfig_fallback(&mut self, ch: char) -> Option<u8> {
+        if let Some(id) = self.fc_char_faces.get(&ch) {
+            return *id;
+        }
+        let resolved = (self.fallbacks.len() < MAX_FALLBACKS)
+            .then(|| fc_find_for_char(ch))
+            .flatten();
+        let id = resolved.and_then(|(path, index)| {
+            if let Some(id) = self.fc_path_faces.get(&path) {
+                return Some(*id);
+            }
+            let bytes = fs::read(&path).ok()?;
+            FontRef::from_index(&bytes, index)?;
+            self.fallbacks.push(FaceData { bytes, index });
+            let id = self.fallbacks.len() as u8;
+            self.fc_path_faces.insert(path, id);
+            Some(id)
+        });
+        self.fc_char_faces.insert(ch, id);
+        id
+    }
+
     // Select one face for the whole cluster. Mixing faces before shaping
     // breaks joining, combining marks, and emoji ligatures.
     fn resolve_text_face(&mut self, text: &str, bold: bool, italic: bool) -> u8 {
@@ -674,7 +749,7 @@ impl Font {
         let primary_covers = self
             .face(primary)
             .is_some_and(|face| faces::covers(face, text));
-        let emoji_presentation = text.contains('\u{fe0f}') || text.contains('\u{200d}');
+        let emoji_presentation = is_emoji_presentation(text);
         if primary_covers && !emoji_presentation {
             return primary;
         }
@@ -697,6 +772,12 @@ impl Font {
         if primary_covers {
             primary
         } else if let Some(id) = first {
+            id
+        } else if let Some(id) =
+            self.load_fontconfig_fallback(text.chars().next().unwrap_or('\u{fffd}'))
+        {
+            // No built-in candidate covers the cluster: ask Fontconfig for
+            // a face covering the base codepoint before giving up to .notdef.
             id
         } else {
             // No complete face: preserve the base character rather than
@@ -1143,6 +1224,10 @@ fn font_path_rank(path: &Path, family: &str) -> (u8, PathBuf) {
 ///    family names like `"FiraCode Nerd Font"` resolve to stems such as
 ///    `FiraCodeNerdFont-Regular` without hardcoding a path.
 fn family_matches_path(family: &str, path: &Path) -> bool {
+    // An empty family would substring-match every font in the directory.
+    if family.trim().is_empty() {
+        return false;
+    }
     let family_lower = family.to_lowercase();
     let stem = match path.file_stem().and_then(|s| s.to_str()) {
         Some(stem) => stem.to_lowercase(),
@@ -1180,7 +1265,7 @@ fn font_search_roots() -> Vec<PathBuf> {
     roots
 }
 
-fn default_font_path() -> Option<PathBuf> {
+fn default_font_paths() -> Vec<PathBuf> {
     [
         "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
         "/usr/share/fonts/truetype/liberation2/LiberationMono-Regular.ttf",
@@ -1190,7 +1275,47 @@ fn default_font_path() -> Option<PathBuf> {
     ]
     .into_iter()
     .map(PathBuf::from)
-    .find(|path| path.is_file())
+    .filter(|path| path.is_file())
+    .collect()
+}
+
+fn default_font_path() -> Option<PathBuf> {
+    default_font_paths().into_iter().next()
+}
+
+/// Fontconfig family/style match. Returns None when Fontconfig is not
+/// available at runtime; callers then use the directory walk.
+fn fc_find_family(family: &str, style: Option<&str>) -> Option<(PathBuf, usize)> {
+    let fc = fontconfig::Fontconfig::new()?;
+    let font = fc.find(family, style).ok()?;
+    font.path
+        .is_file()
+        .then(|| (font.path, font.index.unwrap_or(0).max(0) as usize))
+}
+
+/// True when the cluster likely needs an emoji-capable face even if the
+/// primary covers every scalar (per-scalar cmap coverage cannot see that
+/// a skin tone, flag, keycap or ZWJ sequence must form one ligature).
+fn is_emoji_presentation(text: &str) -> bool {
+    text.chars().any(|ch| {
+        matches!(ch, '\u{fe0f}' | '\u{200d}' | '\u{20e3}')
+            || ('\u{1f000}'..='\u{1faff}').contains(&ch)
+    })
+}
+
+/// Fontconfig charset match: the best face covering one codepoint,
+/// honouring the user's Fontconfig aliases and installed fonts.
+fn fc_find_for_char(ch: char) -> Option<(PathBuf, usize)> {
+    use fontconfig::{CharSet, Pattern};
+    let fc = fontconfig::Fontconfig::new()?;
+    let mut pattern = Pattern::new(&fc).ok()?;
+    let mut charset = CharSet::new(&fc).ok()?;
+    charset.add_char(ch).ok()?;
+    pattern.add_charset(charset).ok()?;
+    let matched = pattern.font_match().ok()?;
+    let path = PathBuf::from(matched.filename().ok()?);
+    let index = matched.face_index().unwrap_or(0).max(0) as usize;
+    path.is_file().then_some((path, index))
 }
 
 /// Computes cell metrics for `bytes`/`index` at `size` without touching the
@@ -1475,7 +1600,9 @@ mod tests {
 
     #[test]
     fn real_styles_match_native_faces_without_double_synthetic_styling() {
-        let Some(path) = Font::resolve_family_path("DejaVu Sans Mono") else {
+        // Fontconfig substitutes a nearest family for absent ones; require
+        // the verified fixture so the test only runs on a real DejaVu face.
+        let Some(path) = resolve_family_fixture("DejaVu Sans Mono", &["DejaVuSansMono"]) else {
             eprintln!("skipped: DejaVu Sans Mono unavailable");
             return;
         };
@@ -1764,8 +1891,11 @@ mod tests {
     #[test]
     fn a_matching_fallback_defers_later_faces_and_keeps_its_id() {
         let (Some(primary), Some(symbols)) = (
-            Font::resolve_family_path("Liberation Mono"),
-            Font::resolve_family_path("DejaVu Sans"),
+            resolve_family_fixture(
+                "Liberation Mono",
+                &["LiberationMono", "LiberationMonoRegular"],
+            ),
+            resolve_family_fixture("DejaVu Sans", &["DejaVuSans"]),
         ) else {
             eprintln!("skipped: Liberation/DejaVu fallback fixtures unavailable");
             return;
@@ -1933,24 +2063,67 @@ mod tests {
     }
 
     #[test]
+    fn fontconfig_resolution_guards_and_proportional_fallback() {
+        // Empty and missing-path families must not substring-match a font.
+        assert_eq!(Font::resolve_family_path(""), None);
+        assert_eq!(Font::resolve_family_path("  "), None);
+        assert_eq!(Font::resolve_family_path("/no/such/font.ttf"), None);
+        // An explicit missing path is an error, never a silent substitution.
+        assert!(Font::load_with_family("/no/such/font.ttf", 14.0).is_err());
+        // A proportional family cannot be a terminal primary; loading it by
+        // name falls back to a usable monospace instead of hard-failing.
+        if default_font_path().is_some() {
+            let mut font = Font::load_with_family("DejaVu Sans", 14.0)
+                .expect("proportional family falls back to a monospace default");
+            let _ = font.glyph('A', false, false);
+        }
+    }
+
+    #[test]
+    fn fontconfig_charset_fallback_covers_scripts_without_builtin_candidates() {
+        // Arabic has no built-in fallback candidate; Fontconfig must supply
+        // a covering face on demand when the system has one installed.
+        if fc_find_for_char('\u{628}').is_none() {
+            eprintln!("skipped: no Fontconfig face covers U+0628 on this host");
+            return;
+        }
+        let mut font = Font::load(None, 14.0).expect("default font loads");
+        let id = font.resolve_text_face("\u{628}", false, false);
+        assert_ne!(id, 0, "Arabic base must not resolve to the primary face");
+        let face = font.face(id).expect("fallback face resolves");
+        assert!(
+            faces::covers(face, "\u{628}"),
+            "fallback face must cover Arabic"
+        );
+    }
+
+    #[test]
+    fn emoji_presentation_covers_skin_tones_flags_and_keycaps() {
+        assert!(is_emoji_presentation("\u{1f44d}\u{1f3fd}"));
+        assert!(is_emoji_presentation("\u{1f1f5}\u{1f1ea}"));
+        assert!(is_emoji_presentation("#\u{20e3}"));
+        assert!(is_emoji_presentation("\u{2764}\u{fe0f}"));
+        assert!(!is_emoji_presentation("abc"));
+        assert!(!is_emoji_presentation("e\u{301}"));
+    }
+
+    #[test]
     fn load_with_family_resolves_existing_path() {
+        let path = default_font_path().expect("a system monospace font path");
         let mut font =
-            Font::load_with_family("/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf", 14.0)
-                .expect("explicit path must load");
+            Font::load_with_family(path.to_str().unwrap(), 14.0).expect("explicit path must load");
         let _ = font.glyph('A', false, false);
     }
 
     #[test]
     fn size_aware_cache_key_prevents_cross_size_hits() {
-        let mut font =
-            Font::load_with_family("/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf", 12.0)
-                .expect("system font is available");
+        let path = default_font_path().expect("a system monospace font path");
+        let path = path.to_str().unwrap();
+        let mut font = Font::load_with_family(path, 12.0).expect("system font is available");
         let (_id12, info12, _) = font.glyph('A', false, false).unwrap();
         assert!(info12.size[0] > 0.0 && info12.size[1] > 0.0);
 
-        let mut font =
-            Font::load_with_family("/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf", 18.0)
-                .expect("system font is available");
+        let mut font = Font::load_with_family(path, 18.0).expect("system font is available");
         let (_id18, info18, _) = font.glyph('A', false, false).unwrap();
         assert!(info18.size[0] > 0.0 && info18.size[1] > 0.0);
 
@@ -2096,9 +2269,9 @@ mod tests {
 
     #[test]
     fn invalidate_atlas_clears_glyphs_and_resets_shelves() {
+        let path = default_font_path().expect("a system monospace font path");
         let mut font =
-            Font::load_with_family("/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf", 14.0)
-                .expect("system font is available");
+            Font::load_with_family(path.to_str().unwrap(), 14.0).expect("system font is available");
         let _ = font.glyph('A', false, false);
         let _ = font.glyph('B', false, false);
         assert!(font.glyphs.len() >= 2);
