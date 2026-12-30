@@ -788,7 +788,11 @@ impl Grid {
         let end = start + bytes.len();
         let target = self.row_mut(row).expect("validated row");
         target.clear_wide_edges(start, end);
-        target.graphemes.clear_range(start..end);
+        // An already-clear range needs no clearing or trim; plain runs are
+        // the common case and the sidecar is usually empty here.
+        if start < end.min(target.graphemes.0.len()) {
+            target.graphemes.clear_range(start..end);
+        }
         target.hyperlinks.fill_range(start..end, link);
         target.underline_colors.fill_range(start..end, underline);
         for (target, &byte) in target.cells[start..end].iter_mut().zip(bytes) {

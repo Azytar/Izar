@@ -195,6 +195,11 @@ pub struct Font {
 
 impl Font {
     pub fn requires_contextual_shaping(ch: char) -> bool {
+        // Below U+0250 is Latin, IPA and punctuation, none of which belongs
+        // to a contextual script; skip the script lookup for them.
+        if (ch as u32) < 0x250 {
+            return false;
+        }
         matches!(
             ch.script(),
             Script::Arabic
@@ -1803,6 +1808,38 @@ mod tests {
         assert!(Font::requires_contextual_shaping('न'));
         assert!(!Font::requires_contextual_shaping('A'));
         assert!(!Font::requires_contextual_shaping('漢'));
+        // The U+0250 fast path must not swallow any contextual script.
+        assert!(!Font::requires_contextual_shaping('\u{24f}'));
+        for ch in ['\u{250}', '\u{300}', '\u{5d0}', '\u{e01}', '\u{ac00}'] {
+            assert_eq!(
+                Font::requires_contextual_shaping(ch),
+                matches!(
+                    ch.script(),
+                    Script::Arabic
+                        | Script::Syriac
+                        | Script::Thaana
+                        | Script::Nko
+                        | Script::Mongolian
+                        | Script::Bengali
+                        | Script::Devanagari
+                        | Script::Gujarati
+                        | Script::Gurmukhi
+                        | Script::Kannada
+                        | Script::Malayalam
+                        | Script::Oriya
+                        | Script::Sinhala
+                        | Script::Tamil
+                        | Script::Telugu
+                        | Script::Myanmar
+                        | Script::Khmer
+                        | Script::Lao
+                        | Script::Thai
+                        | Script::Hangul
+                ),
+                "fast-path disagreement at U+{:04X}",
+                ch as u32
+            );
+        }
     }
 
     #[test]
