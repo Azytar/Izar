@@ -1,20 +1,7 @@
 # Cell graphics and font routing
 
-Follow-up to the daily-use audit, starting from `760cf4751d7e1658b795a355d456b6d2b31f7bd4`.
-Validated on Debian 13, Rust 1.88, Xvfb and Mesa llvmpipe. No physical GPU was
-available for this session.
-
-## Why Braille plots had gaps
-
-The primary DejaVu Sans Mono, Liberation Mono and Noto Sans Mono faces did not
-provide U+28FF. Izar correctly found a symbol fallback, but its dot layout was
-designed for that font's bearings and advance, not Izar's primary cell metrics.
-At 14 px, the first two faces produced a 9x17 cell: horizontal dot centers were
-3.79 px apart inside a glyph and 5.21 px apart between cells. Vertical gaps were
-3.74/3.26/3.74 px inside a glyph and 6.26 px between rows. Noto's taller cells
-increased the row gap further. No clipped nonzero mask pixels were found in the
-256-pattern probe; changing clipping or choosing another ordinary fallback
-would not address the cause.
+IZAR uses the dimensions of each terminal cell to draw borders, blocks
+and Braille dots. The original characters remain available for copying.
 
 ## Geometry belongs to the renderer
 
@@ -72,44 +59,6 @@ and context. Raster input remains bounded to 256 bytes and 128 bytes of context
 on each side, with at most 256 shaped glyphs, 1 MiB of intermediate images and a
 512x512 final image. There remain eight fallback slots and three style slots.
 
-## Verification and remaining limits
-
-The full fmt/check/clippy/test/build checks in `DAILY_USE_AUDIT.md` passed.
-182 runner cases passed, including 24 Vulkan readback tests. Four optional
-FiraCode Nerd Font checks returned early because that font is absent. Installed
-Noto CJK, Devanagari and color emoji assertions executed.
-
-New regression coverage includes:
-
-- All 256 Braille patterns at 6, 9, 14, 18, 24, 36 and 72 px with two font
-  families, padding, glyph offsets and two spacings; weighted pixel centers
-  verify the uniform lattice across cells.
-- Every box drawing character, full blocks, complementary fractional halves,
-  quadrant position/area, continuous light/heavy/double lines and two separately
-  connected strokes in double corners from 9 through 72 px.
-- Font zoom round trips, color/inverse behavior and copying original graphics.
-- Exact bitmap comparison of native style faces and complete emoji ligatures:
-  woman technologist, family, skin tone, Spanish flag and emoji heart. Some
-  installed emoji designs are monochrome even in an RGBA font; comparisons use
-  the font's actual pixels rather than assuming every emoji is chromatic.
-- Whole-grapheme Devanagari fallback with context, overlapping mask/color alpha,
-  COLR alpha conversion and recovery after a full color atlas.
-- Native swapchain pixels for all 256 Braille patterns, continuous borders and
-  full blocks before/after a fractional resize. Existing Caps/Shift/AltGr/Compose,
-  individual i, password/progress fixture, htop, yes and shell checks still pass.
-
-The implementation cannot resolve eight distinct dots in a cell with fewer
-than two horizontal or four vertical pixels. Strong negative spacing can
-create that limit; antialiasing does not create missing physical pixels.
-Other symbol ranges, terminal image protocols, absent font coverage, font
-collection face selection and full input-method integration are separate work.
-Proportional fallback overhang remains clipped to its owning cell or wide pair
-to protect neighboring TUI content; not every complex script fits that budget.
-Physical GPU drivers and real desktop scaling still need platform validation.
-The pacman check remains a PTY protocol fixture, not an actual Arch upgrade.
-
-Session logs and a GPU-rendered preview are in `/workspace/izar-audit/drawing-*`.
-
 ## Return symbols and emoji follow-up
 
 `⏎` (U+23CE) and `↵` (U+21B5) are text symbols. `↩︎` requests text
@@ -124,44 +73,6 @@ Sans Mono (or DejaVu Sans when Mono is absent) after the existing specialist
 fonts. Configured priority, the eight-face bound and primary cell metrics
 are preserved. The fix needs a covering font installed; it does not bundle
 fonts or add Fontconfig discovery.
-
-The regression fails before this addition and passes afterward for both
-reference families. Tests require actual cmap coverage before checking ink,
-so a visible missing-glyph box cannot satisfy them. Vulkan readback at
-12/18/24 px is compared with an independent Font's hinted bitmap and keeps
-the adjacent blue cell intact. One channel unit is allowed for UNORM blend
-rounding. A fixed brightness threshold would be wrong: small antialiased
-Return marks need not have fully opaque pixels.
-
-`😀`, woman technologist, skin tone, Spanish flag, emoji heart and `↩️`
-exercise the color atlas; text presentation remains separately covered.
-The native cached/fresh-process fixture includes `⏎`, `↵`, smiley and emoji
-Return and passes font zoom/reset at 17/18 px with DejaVu, Fira Code and
-JetBrains Mono. These are controlled reference files, not a claim about every
-version installed on a user's machine. Alacritty is unavailable here, so no
-live side-by-side comparison was performed.
-
-Reference sources, checksums, before/after logs and verification results are
-in [`tests/campaign/evidence/2026-10-19-symbols`](../tests/campaign/evidence/2026-10-19-symbols).
-Fonts were read from the Google Fonts Git repository into the workspace;
-they were neither installed into the system nor added to Izar's repository.
-To check an exact font file on a dedicated X11 display:
-
-```sh
-IZAR_REQUIRE_GPU=1 IZAR_TEST_SYMBOL_FONT=/path/to/font.ttf \
-  cargo test -p izar-text return_arrow_uses_a_real_fallback --locked -- --nocapture
-IZAR_REQUIRE_GPU=1 IZAR_TEST_SYMBOL_FONT=/path/to/font.ttf \
-  cargo test -p izar-render --test offscreen_gpu return_symbols --locked -- --nocapture
-IZAR_REQUIRE_GPU=1 IZAR_TEST_SYMBOL_FONT=/path/to/font.ttf \
-  python3 tests/x11_campaign.py target/release/izar
-```
-
-The first command expects a primary font missing `↵`, to exercise fallback.
-Without the override, GPU tests check the four text forms against controlled
-DejaVu. With an override they specifically check `↵`; the native fixture
-also checks the other characters and shared cache/zoom behavior. Missing
-required fonts/Vulkan are errors in required mode, and local skips remain
-reported omissions.
 
 ## Sextant blocks
 

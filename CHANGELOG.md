@@ -23,32 +23,11 @@ per commit.
 
 ### Performance
 
-- Opt-in GPU timestamp instrumentation (`IZAR_GPU_PROFILE=1`) reports
-  non-blocking frame, render-pass and atlas-transfer spans through
-  `IZAR_PERF`. The query pool honours `timestampValidBits` wraparound, never
-  waits for results, and is disabled by default.
-- The offscreen renderer gained a damage-target prototype: a scissored clear
-  plus partial redraw that is pixel-identical to a full redraw, with a GPU
-  autopsy example measuring the cost curve. On the reference Vega 3 a
-  one-cell update costs 87 us against 929 us for a full 1080p glyph grid.
-  See `reports/OPERATION_IZAR_LUMEN_REPORT.md`.
-
-- Swapchain acquire and the frame-fence wait no longer block the reactor: they
-  use a zero timeout and a deferred frame is retried on a bounded timer, so
-  X11 and the PTY keep draining while the presentation engine holds every
-  image. On the reference Vega 3, FIFO `acquire` p50 fell from 15.6 ms to
-  0.024 ms and a 20 MB PTY flood from 4.62 s to 0.363 s (matching MAILBOX).
-  See `reports/OPERATION_IZAR_PHOTON_REPORT.md`.
-- Frame pacing no longer adds a fixed 1 ms coalescing floor; an idle request
-  renders on the next pass and the `max_fps` ceiling only defers frames while a
-  burst is already being served.
-- The swapchain can use `MAILBOX` presentation (`window.present_mode`, default
-  `mailbox`). Acquiring an image no longer blocks the event loop on the display
-  refresh: measured on the reference Vega 3, `vkAcquireNextImageKHR` fell from
-  15.6 ms to 0.03 ms p50 and key-to-present latency from 16.6 ms to 3.4 ms p50.
-  A 20 MB PTY flood completed in 0.68 s instead of 4.62 s. `fifo` remains
-  selectable as the vsynced reference and is the automatic fallback when the
-  surface does not advertise the requested mode.
+- Optional GPU timestamps measure render passes and glyph atlas transfers.
+- The offscreen renderer supports partial redraws for pixel comparisons.
+- Swapchain acquisition and frame-fence waits use a zero timeout. The event
+  loop retries deferred frames while continuing to service the PTY and X11.
+- The default presentation mode is mailbox with FIFO as a fallback.
 - The cursor blink timer is armed only when a focused window shows a blinking,
   visible cursor, and the one-second configuration poll was replaced by an
   inotify-driven reactor (with a timer fallback when inotify is unavailable).
@@ -272,8 +251,8 @@ per commit.
 - Insert-mode cell shifts retain hyperlink ownership on valid wide-cell
   continuation halves.
 - Add bounded, seeded terminal/text properties, concrete failure replay,
-  braille enumeration and independent GPU/native rendering checks, with a
-  reproducible campaign report in `docs/TEST_CAMPAIGN.md`.
+  Braille enumeration and independent GPU and X11 rendering checks. See
+  [property tests and fuzzing](docs/TEST_CAMPAIGN.md).
 
 - Runtime font zoom keeps the window extent fixed, recalculates the grid and
   PTY dimensions, and rebuilds the font atlas once per input batch. Resize
@@ -411,6 +390,8 @@ per commit.
 
 ## [0.1.0] - 2026-10-06
 
+### Configuration and fonts
+
 - Typed TOML configuration loaded once at startup from `~/.config/aura/config.toml`.
 - Configurable font family and size with validation (6-72 px).
 - Runtime font zoom: `Ctrl+Plus` / `Ctrl+Minus` adjust the live size by
@@ -426,11 +407,6 @@ per commit.
 - Fallback family names loaded on demand when the primary face lacks a glyph.
 - Per-style face overrides parsed from config (bold, italic, bold-italic).
 - Benchmarks for font metrics and glyph cache behavior across sizes.
-
-## [0.1.0] - 2026-10-06
-
-Initial technical release: a GPU terminal emulator with its own VT stack,
-Vulkan 1.3 renderer, and X11 frontend, validated as described below.
 
 ### Added
 
@@ -473,10 +449,8 @@ Vulkan 1.3 renderer, and X11 frontend, validated as described below.
   shell-marker state is capacity bounded, and glyph atlas uploads are
   dimension and bounds validated before reaching the GPU.
 
-## Known limitations
+### Known limitations at 0.1.0
 
-- Coverage-guided fuzzing is not available in this environment (stable
-  toolchain only); plain libFuzzer mutation runs pass without crashes.
 - Underline and strikethrough render as solid bars; hyperlink text has no
   distinct style yet.
 - Forced window-manager tiling sizes and live keyboard-layout switching

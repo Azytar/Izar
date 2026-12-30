@@ -13,7 +13,7 @@ device.
 
 See `CHANGELOG.md` for the validated scope and known limitations,
 `docs/ARCHITECTURE.md` for how the crates fit together, and
-`docs/PERFORMANCE.md` for measured numbers.
+the [performance guide](docs/PERFORMANCE.md) for benchmark instructions.
 
 ## Requirements
 
@@ -173,20 +173,17 @@ a `Ctrl+C` when a skew is detected.
 - OSC 8 hyperlinks are parsed and stored, and OSC 52 writes are honoured, but
   nothing opens a link on click.
 
-## Daily use audit
+## X11 and parser tests
 
-See [the daily use audit](docs/DAILY_USE_AUDIT.md) for keyboard, ncurses,
-rendering and PTY fixes, regression coverage and remaining validation limits.
-The X11 regression suite changes the keyboard map; run it on a dedicated
-virtual display:
+Run the X11 regression suite on a dedicated virtual display because it
+changes the keyboard layout.
 
 ```sh
-python3 tests/x11_daily_use.py target/release/izar
+xvfb-run -a python3 tests/x11_daily_use.py target/release/izar
 ```
 
-See [the reproducible test campaign](docs/TEST_CAMPAIGN.md) for seeded
-properties, concrete replay, braille enumeration, GPU checks and instrumented
-nightly fuzzing, including measured budgets and validation limits.
+See [property tests and fuzzing](docs/TEST_CAMPAIGN.md) for case replay,
+Braille enumeration and GPU checks.
 
 ## Comparative benchmarks
 

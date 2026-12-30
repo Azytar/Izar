@@ -5,7 +5,7 @@ IZAR Terminal: a GPU-accelerated terminal emulator for Linux. Six-crate Rust wor
 ## Build and verify
 
 - `cargo build --release` produces `target/release/izar`. `glslc` must be on `PATH`: `crates/izar-render/build.rs` compiles `shaders/*` at build time (`--target-env=vulkan1.3`) and fails the build without it.
-- Ordered verification sequence (from `docs/DAILY_USE_AUDIT.md`):
+- Ordered verification sequence:
   `cargo fmt --all -- --check` → `cargo check --workspace --all-targets --all-features --locked` → `cargo clippy --workspace --all-targets --all-features --locked -- -D warnings` → `cargo test --workspace --all-targets --all-features --locked -- --nocapture` → `cargo build --release --locked`
 - Focused tests: `cargo test -p izar-core` (parser/grid/scrollback; no display or GPU needed), `cargo test -p izar-pty`, `cargo test -p izar-render`, `cargo test -p izar-config`.
 - The offscreen Vulkan readback tests (`crates/izar-render/tests/offscreen_gpu.rs`) print a skip and pass when no usable Vulkan device exists. This is deliberate — an `#[ignore]`d test once hid a shader bug — do not convert them to `#[ignore]`. They also need a system monospace font (DejaVu / Liberation / Noto).

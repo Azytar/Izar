@@ -1,4 +1,0 @@
-$ cargo fuzz --version
-cargo-fuzz 0.12.0
-
-exit=0
