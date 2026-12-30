@@ -217,6 +217,21 @@ impl<T> Sidecar<T> {
             self.trim();
         }
     }
+    /// Copy occupied entries into a fresh, disjoint part of a reflowed row.
+    fn copy_span(&mut self, source: &Self, start: usize, count: usize, dest: usize)
+    where
+        T: Clone,
+    {
+        let end = (start + count).min(source.0.len());
+        if start < end {
+            for (index, value) in source.0[start..end].iter().enumerate() {
+                if let Some(value) = value {
+                    self.set(dest + index, Some(value.clone()));
+                }
+            }
+        }
+    }
+
     fn clone_prefix(&self, width: usize) -> Self
     where
         T: Clone,
@@ -282,6 +297,16 @@ impl Row {
         if self.cells.capacity() - width > 8 {
             self.cells.shrink_to_fit();
         }
+    }
+
+    fn copy_span(&mut self, source: &Self, start: usize, count: usize, dest: usize) {
+        self.cells[dest..dest + count].copy_from_slice(&source.cells[start..start + count]);
+        self.graphemes
+            .copy_span(&source.graphemes, start, count, dest);
+        self.hyperlinks
+            .copy_span(&source.hyperlinks, start, count, dest);
+        self.underline_colors
+            .copy_span(&source.underline_colors, start, count, dest);
     }
 
     pub fn cells(&self) -> &[Cell] {
@@ -1518,7 +1543,7 @@ impl Grid {
         {
             source.pop();
         }
-        let mut reflowed = Vec::new();
+        let mut reflowed = Vec::with_capacity(source.len());
         let mut new_cursor = None;
         let mut new_viewport_row = None;
         // Retain only used lengths, not a second copy of every cell and its
@@ -1609,109 +1634,63 @@ impl Grid {
                 group_start = group_end;
                 continue;
             }
-            let mut line = source[group_start..group_end]
-                .iter()
-                .zip(&lengths)
-                .flat_map(|(row, &used)| {
-                    (0..used).map(move |column| {
-                        (
-                            row.cells[column],
-                            row.graphemes.get(column).map(Grapheme::as_str),
-                            row.hyperlinks.get(column).copied(),
-                            row.underline_colors.get(column).copied(),
-                        )
-                    })
-                })
-                .peekable();
+            // Copy contiguous spans between physical row boundaries. Only
+            // the last cell of each span can split a wide pair.
+            let first_row = reflowed.len();
             let mut offset = 0;
-            let mut continuation = false;
-            if logical_len == 0 {
-                reflowed.push(Row::new(new_width));
-                if viewport_position == Some(0) {
-                    new_viewport_row = Some(reflowed.len() - 1);
-                }
-                if cursor_position == Some(0) {
-                    new_cursor = Some((reflowed.len() - 1, 0));
-                }
+            let mut column = 0;
+            reflowed.push(Row::new(new_width));
+            if logical_len == 0 && viewport_position == Some(0) {
+                new_viewport_row = Some(first_row);
             }
-            while offset < logical_len {
-                let row_start = offset;
-                let mut row = Row::new(new_width);
-                row.wrapped = continuation;
-                let row_index = reflowed.len();
-                let mut column = 0;
-                while offset < logical_len && column < new_width {
-                    let (cell, grapheme, hyperlink, underline_color) =
-                        *line.peek().expect("remaining logical cell");
-                    if cell.is_wide_leading() {
-                        if new_width == 1 {
-                            row.cells[0] = Cell::new(
-                                '\u{fffd}' as u32,
-                                cell.fg,
-                                cell.bg,
-                                cell.flags().without_wide(),
-                            );
-                            row.graphemes.set(0, Some(Grapheme::from_str("\u{fffd}")));
-                            row.underline_colors.set(0, underline_color);
-                            if cursor_position
-                                .is_some_and(|pos| (offset..offset + 2).contains(&pos))
-                            {
-                                new_cursor = Some((row_index, 0));
-                            }
-                            line.next();
-                            line.next();
-                            offset += 2;
-                            column = 1;
-                            continue;
-                        }
-                        if column + 1 >= new_width {
-                            break;
-                        }
-                        row.cells[column] = cell;
-                        row.graphemes.set(column, grapheme.map(Grapheme::from_str));
-                        row.hyperlinks.set(column, hyperlink);
-                        row.underline_colors.set(column, underline_color);
-                        line.next();
-                        if let Some((spacer, _, spacer_link, spacer_color)) = line.next() {
-                            row.cells[column + 1] = spacer;
-                            row.hyperlinks.set(column + 1, spacer_link);
-                            row.underline_colors.set(column + 1, spacer_color);
-                        }
-                        if let Some(pos) = cursor_position
-                            && (offset..offset + 2).contains(&pos)
-                        {
-                            new_cursor = Some((row_index, column + pos - offset));
-                        }
-                        offset += 2;
-                        column += 2;
-                    } else {
-                        row.cells[column] = cell;
-                        row.graphemes.set(column, grapheme.map(Grapheme::from_str));
-                        row.hyperlinks.set(column, hyperlink);
-                        row.underline_colors.set(column, underline_color);
-                        if cursor_position == Some(offset) {
-                            new_cursor = Some((row_index, column));
-                        }
-                        line.next();
-                        offset += 1;
-                        column += 1;
+            for (source_row, &used) in source[group_start..group_end].iter().zip(&lengths) {
+                let mut start = 0;
+                while start < used {
+                    if column == new_width
+                        || (column + 1 == new_width
+                            && column != 0
+                            && source_row.cells[start].is_wide_leading())
+                    {
+                        let mut next = Row::new(new_width);
+                        next.wrapped = true;
+                        reflowed.push(next);
+                        column = 0;
                     }
+                    let row_index = reflowed.len() - 1;
+                    let row = &mut reflowed[row_index];
+                    let mut count = (used - start).min(new_width - column);
+                    let cell = source_row.cells[start + count - 1];
+                    if cell.is_wide_leading() && new_width == 1 {
+                        // A single-column grid cannot represent either half.
+                        row.cells[0] = Cell::new(
+                            '\u{fffd}' as u32,
+                            cell.fg,
+                            cell.bg,
+                            cell.flags().without_wide(),
+                        );
+                        row.graphemes.set(0, Some(Grapheme::from_str("\u{fffd}")));
+                        row.underline_colors
+                            .set(0, source_row.underline_color_at(start));
+                        count = 2;
+                    } else {
+                        if cell.is_wide_leading() {
+                            count -= 1;
+                        }
+                        row.copy_span(source_row, start, count, column);
+                    }
+                    if let Some(pos) = cursor_position
+                        && (offset..offset + count).contains(&pos)
+                    {
+                        new_cursor = Some((row_index, (column + pos - offset).min(new_width - 1)));
+                    }
+                    if viewport_position.is_some_and(|pos| (offset..offset + count).contains(&pos))
+                    {
+                        new_viewport_row = Some(row_index);
+                    }
+                    column += count.min(new_width);
+                    offset += count;
+                    start += count;
                 }
-                if offset < logical_len && column == 0 {
-                    let (cell, grapheme, hyperlink, underline_color) =
-                        *line.peek().expect("remaining logical cell");
-                    row.cells[0] = cell;
-                    row.graphemes.set(0, grapheme.map(Grapheme::from_str));
-                    row.hyperlinks.set(0, hyperlink);
-                    row.underline_colors.set(0, underline_color);
-                    line.next();
-                    offset += 1;
-                }
-                if viewport_position.is_some_and(|pos| (row_start..offset).contains(&pos)) {
-                    new_viewport_row = Some(row_index);
-                }
-                reflowed.push(row);
-                continuation = true;
             }
             group_start = group_end;
         }
@@ -2801,6 +2780,32 @@ mod tests {
         grid.set_cell(0, 2, cell('x'));
         assert_eq!(grid.cell(0, 1), Some(Cell::EMPTY));
         assert_eq!(grid.cell(0, 2), Some(cell('x')));
+    }
+
+    #[test]
+    fn reflow_moves_metadata_and_cursor_across_wide_wrap_boundaries() {
+        let mut grid = grid(6, 3);
+        grid.set_cell(0, 0, cell('a'));
+        grid.set_grapheme(0, 1, "e\u{301}", Cell::EMPTY);
+        grid.set_wide_cell(0, 2, cell('界'));
+        grid.set_hyperlink(0, 2, Some(7));
+        grid.set_underline_color(0, 2, Some(9));
+        grid.set_grapheme(0, 4, "o\u{308}", Cell::EMPTY);
+        grid.set_cursor(3, 0);
+        grid.resize(3, 3).unwrap();
+        assert_eq!(grid.cell(0, 2), Some(Cell::EMPTY));
+        assert_eq!(grid.cursor(), Cursor { column: 1, row: 1 });
+        assert_eq!(grid.stored_grapheme(0, 1), Some("e\u{301}"));
+        assert_eq!(grid.stored_grapheme(1, 2), Some("o\u{308}"));
+        for column in 0..2 {
+            assert_eq!(grid.hyperlink(1, column), Some(7));
+            assert_eq!(grid.row(1).unwrap().underline_color_at(column), Some(9));
+        }
+        grid.resize(6, 3).unwrap();
+        assert_eq!(grid.cursor(), Cursor { column: 3, row: 0 });
+        assert_eq!(grid.stored_grapheme(0, 4), Some("o\u{308}"));
+        assert_eq!(grid.hyperlink(0, 3), Some(7));
+        assert_eq!(grid.row(0).unwrap().underline_color_at(3), Some(9));
     }
 
     #[test]
