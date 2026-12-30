@@ -1363,10 +1363,6 @@ impl Grid {
         true
     }
 
-    fn reset_row(&mut self, logical_row: usize) {
-        self.reset_row_with_blank(logical_row, Cell::EMPTY);
-    }
-
     fn reset_row_with_blank(&mut self, logical_row: usize, blank: Cell) {
         let row = self.row_mut(logical_row).expect("valid row");
         row.cells.fill(Cell {
@@ -1388,50 +1384,17 @@ impl Grid {
     }
 
     pub fn insert_rows(&mut self, at: usize, bottom: usize, count: usize) -> bool {
-        if at > bottom || bottom >= self.height {
-            return false;
-        }
-        let amount = count.min(bottom - at + 1);
-        if amount == 0 {
-            return true;
-        }
-        for _ in 0..amount {
-            for row in (at + 1..=bottom).rev() {
-                let a = self.physical_row(row).expect("valid region row");
-                let b = self.physical_row(row - 1).expect("valid region row");
-                self.rows.swap(a, b);
-            }
-            self.reset_row(at);
-        }
-        self.row_mut(at).expect("valid region").wrapped = false;
-        if at + amount <= bottom {
-            self.row_mut(at + amount).expect("valid region").wrapped = false;
-        }
-        for logical in at..=bottom {
-            self.row_mut(logical).expect("valid region").dirty = true;
-        }
-        true
+        self.scroll_down(at, bottom, count)
     }
 
     pub fn delete_rows(&mut self, at: usize, bottom: usize, count: usize) -> bool {
-        if at > bottom || bottom >= self.height {
+        if !self.scroll_up(at, bottom, count) {
             return false;
         }
-        let amount = count.min(bottom - at + 1);
-        if amount == 0 {
-            return true;
-        }
-        for _ in 0..amount {
-            for row in at..bottom {
-                let a = self.physical_row(row).expect("valid region row");
-                let b = self.physical_row(row + 1).expect("valid region row");
-                self.rows.swap(a, b);
-            }
-            self.reset_row(bottom);
-        }
-        self.row_mut(at).expect("valid region").wrapped = false;
-        for logical in at..=bottom {
-            self.row_mut(logical).expect("valid region").dirty = true;
+        // Unlike an output scroll, deletion removes the predecessor of
+        // the first surviving row even when the region is the whole screen.
+        if count != 0 {
+            self.set_row_wrapped(at, false);
         }
         true
     }
@@ -2678,6 +2641,27 @@ mod tests {
         assert_eq!(row_text(&grid, 0), "a..");
         assert!(grid.clear_rect(1..99, 0..99));
         assert_eq!(row_text(&grid, 1), "...");
+    }
+
+    #[test]
+    fn bulk_row_edits_follow_the_ring_and_detach_surviving_lines() {
+        let mut grid = grid(1, 5);
+        grid.scroll_up(0, 4, 3);
+        put_rows(&mut grid, &["a", "b", "c", "d", "e"]);
+        grid.set_row_wrapped(2, true);
+        grid.delete_rows(0, 4, 2);
+        assert!(!grid.row(0).unwrap().wrapped);
+        assert_eq!(row_text(&grid, 0), "c");
+        assert_eq!(grid.scrollback_len(), 0);
+        grid.set_row_wrapped(1, true);
+        grid.insert_rows(1, 4, 2);
+        assert_eq!(row_text(&grid, 3), "d");
+        assert!(!grid.row(3).unwrap().wrapped);
+        assert_eq!(row_text(&grid, 4), "e");
+        grid.delete_rows(1, 3, usize::MAX);
+        assert_eq!(row_text(&grid, 0), "c");
+        assert_eq!(row_text(&grid, 3), ".");
+        assert_eq!(row_text(&grid, 4), "e");
     }
 
     #[test]
