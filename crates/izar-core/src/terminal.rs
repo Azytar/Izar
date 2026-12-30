@@ -129,6 +129,12 @@ struct SavedCursor {
     cursor: Cursor,
     rendition: Rendition,
     pending_wrap: bool,
+    // DECSC also saves character sets, origin mode and autowrap.
+    g0_dec_graphics: bool,
+    g1_dec_graphics: bool,
+    use_g1: bool,
+    auto_wrap: bool,
+    origin: bool,
 }
 
 /// Terminal semantics layered over the independent main and alternate grids.
@@ -150,6 +156,7 @@ pub struct Terminal {
     bottom_margin: usize,
     pending_wrap: bool,
     main_pending_wrap: bool,
+    alternate_pending_wrap: bool,
     title: String,
     bell_count: u64,
     g0_dec_graphics: bool,
@@ -186,6 +193,7 @@ impl Terminal {
             bottom_margin: height - 1,
             pending_wrap: false,
             main_pending_wrap: false,
+            alternate_pending_wrap: false,
             title: String::new(),
             bell_count: 0,
             g0_dec_graphics: false,
@@ -400,16 +408,23 @@ impl Terminal {
     /// grows right to the bounds of the same-class run (alphanumeric and `_`
     /// versus everything else) under each one.
     pub fn set_selection_words(&mut self, anchor: SelectionPoint, focus: SelectionPoint) {
-        let (anchor_start, _) = self.word_bounds(anchor);
-        let (_, focus_end) = self.word_bounds(focus);
+        // The earlier endpoint grows left and the later grows right, so a
+        // backwards drag still covers both whole words.
+        let (first, last) = if (anchor.line, anchor.column) <= (focus.line, focus.column) {
+            (anchor, focus)
+        } else {
+            (focus, anchor)
+        };
+        let (first_start, _) = self.word_bounds(first);
+        let (_, last_end) = self.word_bounds(last);
         self.set_selection(
             SelectionPoint {
-                line: anchor.line,
-                column: anchor_start,
+                line: first.line,
+                column: first_start,
             },
             SelectionPoint {
-                line: focus.line,
-                column: focus_end,
+                line: last.line,
+                column: last_end,
             },
         );
     }
@@ -417,13 +432,18 @@ impl Terminal {
     /// Selects whole lines: each endpoint grows to the full row width.
     pub fn set_selection_lines(&mut self, anchor: SelectionPoint, focus: SelectionPoint) {
         let last = self.active_grid().width() - 1;
+        let (first, last_line) = if anchor.line <= focus.line {
+            (anchor.line, focus.line)
+        } else {
+            (focus.line, anchor.line)
+        };
         self.set_selection(
             SelectionPoint {
-                line: anchor.line,
+                line: first,
                 column: 0,
             },
             SelectionPoint {
-                line: focus.line,
+                line: last_line,
                 column: last,
             },
         );
@@ -584,9 +604,12 @@ impl Terminal {
         if !self.modes.bracketed_paste {
             return bytes.to_vec();
         }
+        // ESC bytes are stripped from the payload: an embedded ESC[201~
+        // would otherwise terminate the bracket early and let the rest of
+        // the clipboard run as typed input in the receiving application.
         let mut output = Vec::with_capacity(bytes.len() + 12);
         output.extend_from_slice(b"\x1b[200~");
-        output.extend_from_slice(bytes);
+        output.extend(bytes.iter().copied().filter(|&byte| byte != 0x1b));
         output.extend_from_slice(b"\x1b[201~");
         output
     }
@@ -629,6 +652,11 @@ impl Terminal {
         } else {
             self.pending_wrap
         };
+        let alternate_wrap = if self.is_alternate_screen() {
+            self.pending_wrap
+        } else {
+            self.alternate_pending_wrap
+        };
         let alternate = self.is_alternate_screen();
         self.grid.resize(width, height)?;
         // A delayed-wrap cursor names the final occupied cell. After reflow
@@ -644,6 +672,15 @@ impl Terminal {
             saved.pending_wrap = main_wrap;
         }
         self.main_pending_wrap = main_wrap;
+        // The alternate screen gets the same delayed-wrap advance; losing
+        // it would make the next printable overwrite the wrapped cell.
+        let alt = self.grid.screen_mut(ActiveScreen::Alternate);
+        let alt_cursor = alt.cursor();
+        if alternate_wrap && alt_cursor.column + 1 < width {
+            alt.set_cursor(alt_cursor.column + 1, alt_cursor.row);
+        }
+        let alternate_wrap = alternate_wrap && alt_cursor.column + 1 >= width;
+        self.alternate_pending_wrap = alternate_wrap;
         // Reflow rewrites logical lines, so a selection made against the old
         // geometry no longer names the same cells; drop it instead of keeping
         // a highlight whose text would silently change.
@@ -655,7 +692,7 @@ impl Terminal {
         }
         self.top_margin = 0;
         self.bottom_margin = height - 1;
-        self.pending_wrap = !alternate && main_wrap;
+        self.pending_wrap = if alternate { alternate_wrap } else { main_wrap };
         // Resize is not a VT control and must not detach the next combining
         // scalar. Reflow moved the last printed grapheme along with the cursor.
         if self.last_printed.is_some() {
@@ -687,7 +724,10 @@ impl Terminal {
     }
 
     fn dispatch(&mut self, event: ParserEvent, replies: &mut Vec<u8>) {
-        if !matches!(event, ParserEvent::Print(_)) {
+        // BEL is an attention signal with no printing or cursor effect; it
+        // must not detach a combining mark from its base character. Every
+        // other non-print event still ends the current grapheme run.
+        if !matches!(event, ParserEvent::Print(_) | ParserEvent::Control(0x07)) {
             self.last_printed = None;
         }
         match event {
@@ -1517,7 +1557,8 @@ impl Terminal {
                         self.active_grid_mut().mark_row_dirty(row);
                     }
                 }
-                47 | 1047 => self.switch_alternate(enabled, false),
+                47 => self.switch_alternate(enabled, false, false),
+                1047 => self.switch_alternate(enabled, false, true),
                 1000 => {
                     self.mouse_press_enabled = enabled;
                     self.update_mouse_tracking();
@@ -1533,7 +1574,7 @@ impl Terminal {
                 1004 => self.modes.focus_reporting = enabled,
                 1006 => self.modes.mouse_sgr = enabled,
                 1016 => self.modes.mouse_pixel = enabled,
-                1049 => self.switch_alternate(enabled, true),
+                1049 => self.switch_alternate(enabled, true, true),
                 2004 => self.modes.bracketed_paste = enabled,
                 2026 => self.modes.synchronized_output = enabled,
                 _ => {}
@@ -1541,7 +1582,9 @@ impl Terminal {
         }
     }
 
-    fn switch_alternate(&mut self, enabled: bool, save_main: bool) {
+    // Mode 47 only switches buffers; 1047 clears the alternate first and
+    // 1049 additionally saves the main cursor so leaving can restore it.
+    fn switch_alternate(&mut self, enabled: bool, save_main: bool, clear_alternate: bool) {
         if enabled {
             if self.is_alternate_screen() {
                 return;
@@ -1553,11 +1596,15 @@ impl Terminal {
             }
             self.main_pending_wrap = self.pending_wrap;
             self.grid.select_screen(ActiveScreen::Alternate);
-            self.erase_rows(0..self.active_grid().height());
-            self.home_cursor();
-            self.pending_wrap = false;
+            if clear_alternate {
+                self.erase_rows(0..self.active_grid().height());
+                self.home_cursor();
+                self.alternate_pending_wrap = false;
+            }
+            self.pending_wrap = self.alternate_pending_wrap;
         } else if self.is_alternate_screen() {
             self.clear_selection();
+            self.alternate_pending_wrap = self.pending_wrap;
             self.grid.select_screen(ActiveScreen::Main);
             self.pending_wrap = self.main_pending_wrap;
             if save_main && self.alternate_1049_active {
@@ -1578,12 +1625,22 @@ impl Terminal {
             cursor: self.cursor(),
             rendition: self.rendition,
             pending_wrap: self.pending_wrap,
+            g0_dec_graphics: self.g0_dec_graphics,
+            g1_dec_graphics: self.g1_dec_graphics,
+            use_g1: self.use_g1,
+            auto_wrap: self.modes.auto_wrap,
+            origin: self.modes.origin,
         }
     }
 
     fn restore_cursor(&mut self, saved: SavedCursor) {
-        self.set_cursor(saved.cursor.column, saved.cursor.row);
+        self.g0_dec_graphics = saved.g0_dec_graphics;
+        self.g1_dec_graphics = saved.g1_dec_graphics;
+        self.use_g1 = saved.use_g1;
+        self.modes.auto_wrap = saved.auto_wrap;
+        self.modes.origin = saved.origin;
         self.rendition = saved.rendition;
+        self.set_cursor(saved.cursor.column, saved.cursor.row);
         self.pending_wrap = saved.pending_wrap;
     }
 
@@ -1601,6 +1658,19 @@ impl Terminal {
             replies
                 .extend_from_slice(format!("\x1b[{};{}R", row + 1, cursor.column + 1).as_bytes());
         }
+    }
+
+    // Drops ids no cell references anymore (both screens, scrollback
+    // included). Called only at the 4096-id cap, so the scan is amortized.
+    fn prune_hyperlinks(&mut self) {
+        let mut used = std::collections::HashSet::new();
+        if let Some(current) = self.current_hyperlink {
+            used.insert(current);
+        }
+        for screen in [ActiveScreen::Main, ActiveScreen::Alternate] {
+            self.grid.screen(screen).collect_hyperlink_ids(&mut used);
+        }
+        self.hyperlinks.retain(|id, _| used.contains(id));
     }
 
     fn osc(&mut self, bytes: &[u8]) {
@@ -1624,12 +1694,23 @@ impl Terminal {
                 self.current_hyperlink = None;
             } else if uri.len() <= 2048
                 && let Ok(uri) = std::str::from_utf8(uri)
-                && self.hyperlinks.len() < 4096
             {
-                let id = self.next_hyperlink;
-                self.next_hyperlink = self.next_hyperlink.saturating_add(1).max(1);
-                self.hyperlinks.insert(id, uri.to_owned());
-                self.current_hyperlink = Some(id);
+                if self.hyperlinks.len() >= 4096 {
+                    self.prune_hyperlinks();
+                }
+                if self.hyperlinks.len() < 4096 {
+                    let id = self.next_hyperlink;
+                    self.next_hyperlink = self.next_hyperlink.saturating_add(1).max(1);
+                    self.hyperlinks.insert(id, uri.to_owned());
+                    self.current_hyperlink = Some(id);
+                } else {
+                    // At capacity every id is still on screen: end the link
+                    // instead of extending the previous one by mistake.
+                    self.current_hyperlink = None;
+                }
+            } else {
+                // An unusable URI ends the current link for the same reason.
+                self.current_hyperlink = None;
             }
         } else if command == "52" {
             let rest = &bytes[separator + 1..];
@@ -1694,6 +1775,7 @@ impl Terminal {
         self.bottom_margin = self.active_grid().height() - 1;
         self.pending_wrap = false;
         self.main_pending_wrap = false;
+        self.alternate_pending_wrap = false;
         self.title.clear();
         self.g0_dec_graphics = false;
         self.g1_dec_graphics = false;
@@ -1705,6 +1787,10 @@ impl Terminal {
             .collect();
         self.insert_mode = false;
         self.current_hyperlink = None;
+        // Both screens were cleared. Scrollback rows survive a reset, so
+        // prune only the ids no remaining cell references; ids stay
+        // monotonic so a reused id can never alias retained scrollback.
+        self.prune_hyperlinks();
         self.selection = None;
     }
 
@@ -2727,6 +2813,117 @@ mod tests {
         assert_eq!(terminal.encode_paste(b"a\nb"), b"a\nb");
         feed(&mut terminal, b"\x1b[?2004h");
         assert_eq!(terminal.encode_paste(b"a\nb"), b"\x1b[200~a\nb\x1b[201~");
+    }
+
+    #[test]
+    fn bracketed_paste_strips_escape_so_payload_cannot_terminate_the_bracket() {
+        let mut terminal = terminal(8, 2);
+        feed(&mut terminal, b"\x1b[?2004h");
+        // A clipboard payload carrying its own terminator must stay inert:
+        // ESC bytes are removed, so the only 200~/201~ are ours.
+        assert_eq!(
+            terminal.encode_paste(b"a\x1b[201~\x1b[31mevil"),
+            b"\x1b[200~a[201~[31mevil\x1b[201~"
+        );
+        assert_eq!(
+            terminal.encode_paste(b"tab\tand\nlines\r\nkeep"),
+            b"\x1b[200~tab\tand\nlines\r\nkeep\x1b[201~"
+        );
+    }
+
+    #[test]
+    fn bell_does_not_detach_a_following_combining_mark() {
+        let mut terminal = terminal(4, 2);
+        feed(&mut terminal, "e\u{7}".as_bytes());
+        feed(&mut terminal, "\u{301}".as_bytes());
+        assert_eq!(
+            terminal
+                .active_grid()
+                .row_at(0)
+                .unwrap()
+                .grapheme_at(0)
+                .as_deref(),
+            Some("e\u{301}")
+        );
+    }
+
+    #[test]
+    fn decsc_restores_charset_and_origin_mode() {
+        let mut graphics = terminal(4, 2);
+        // Designate DEC graphics, save, switch back to ASCII, restore:
+        // DECSC must reinstate the charset, so `q` prints the line box.
+        feed(&mut graphics, b"\x1b(0\x1b7\x1b(B\x1b8q");
+        assert!(
+            line(&graphics, 0).starts_with('\u{2500}'),
+            "{}",
+            line(&graphics, 0)
+        );
+
+        let mut origin = terminal(4, 4);
+        feed(&mut origin, b"\x1b[2;4r\x1b[?6h\x1b7\x1b[?6l\x1b8");
+        // Origin mode restored: CPR is margin-relative (row 1), not absolute.
+        assert_eq!(feed(&mut origin, b"\x1b[?6n"), b"\x1b[?1;1R");
+    }
+
+    #[test]
+    fn mode_47_preserves_alternate_content_but_1047_clears_it() {
+        let mut terminal = terminal(8, 2);
+        feed(&mut terminal, b"\x1b[?47hHELLO\x1b[?47l\x1b[?47h");
+        assert!(
+            line(&terminal, 0).starts_with("HELLO"),
+            "{}",
+            line(&terminal, 0)
+        );
+        feed(&mut terminal, b"\x1b[?47l\x1b[?1047h");
+        assert_eq!(line(&terminal, 0), "........");
+    }
+
+    #[test]
+    fn alternate_pending_wrap_survives_a_geometry_resize() {
+        let mut terminal = terminal(4, 2);
+        feed(&mut terminal, b"\x1b[?47hABCD");
+        terminal.resize(8, 2).unwrap();
+        feed(&mut terminal, b"E");
+        assert!(
+            line(&terminal, 0).starts_with("ABCDE"),
+            "{}",
+            line(&terminal, 0)
+        );
+    }
+
+    #[test]
+    fn backwards_word_and_line_selection_cover_whole_words() {
+        let mut terminal = terminal(12, 2);
+        feed(&mut terminal, b"foo bar baz\r\nsecond");
+        // Anchor right, focus left: both endpoints still grow to word bounds.
+        terminal.set_selection_words(
+            SelectionPoint { line: 0, column: 9 },
+            SelectionPoint { line: 0, column: 1 },
+        );
+        assert_eq!(terminal.selection_text().as_deref(), Some("foo bar baz"));
+        terminal.set_selection_lines(
+            SelectionPoint { line: 1, column: 1 },
+            SelectionPoint { line: 0, column: 1 },
+        );
+        assert_eq!(
+            terminal.selection_text().as_deref(),
+            Some("foo bar baz\nsecond")
+        );
+    }
+
+    #[test]
+    fn osc8_rejected_uri_ends_the_current_link_and_reset_reclaims_ids() {
+        let mut terminal = terminal(8, 2);
+        feed(&mut terminal, b"\x1b]8;;https://one.example\x1b\\a");
+        // Invalid UTF-8 URI: the link must end, not extend the previous one.
+        feed(&mut terminal, b"\x1b]8;;\xff\xfe\x1b\\b");
+        assert_eq!(terminal.hyperlink_at(0, 0), Some("https://one.example"));
+        assert_eq!(terminal.hyperlink_at(0, 1), None);
+        // RIS clears both screens; the id map must not leak into the session.
+        feed(&mut terminal, b"\x1bc");
+        assert!(terminal.hyperlinks.is_empty());
+        feed(&mut terminal, b"\x1b]8;;https://two.example\x1b\\c");
+        assert_eq!(terminal.hyperlink_at(0, 0), Some("https://two.example"));
     }
 
     #[test]

@@ -773,6 +773,16 @@ impl Grid {
         true
     }
 
+    /// Collects every hyperlink id still referenced by a visible or
+    /// scrollback cell, so the terminal can reclaim ids it no longer uses.
+    pub(crate) fn collect_hyperlink_ids(&self, ids: &mut std::collections::HashSet<u32>) {
+        for row in self.rows.iter().chain(self.scrollback.iter()) {
+            for id in row.hyperlinks.0.iter().flatten() {
+                ids.insert(*id);
+            }
+        }
+    }
+
     pub fn hyperlink(&self, row: usize, column: usize) -> Option<u32> {
         self.row(row)?.hyperlinks.get(column).copied()
     }

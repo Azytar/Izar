@@ -127,6 +127,14 @@ per commit.
 
 ### Fixed
 
+- DECSC/DECRC now also save and restore the character set, origin mode and
+  autowrap, bracketed paste strips ESC bytes so a clipboard payload cannot
+  terminate the bracket early, BEL no longer detaches a combining mark from
+  its base, mode 47 preserves alternate-screen content (1047 clears it),
+  a delayed wrap on the alternate screen survives resizing, backwards
+  word/line selection covers both whole words, and a rejected OSC 8 URI
+  ends the current link instead of extending the previous one (ids are now
+  pruned when the 4096 cap is reached and on RIS).
 - A cursor blink or a deferred frame could lose pending row changes. Izar
   now retains those updates and merges overlapping redraws so glyph edges
   are blended only once.
