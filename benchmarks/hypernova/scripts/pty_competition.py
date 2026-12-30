@@ -1,13 +1,15 @@
-"""Measure PTY ingestion throughput: write the corpus into the terminal's own
-PTY slave (reopened via /proc/<pid>/fd), so bytes flow out through the master
-to the emulator exactly like child output. Writing to a reopened /dev/ptmx fd
-does NOT reach the original pty pair on this kernel; the slave does."""
+"""Terminal-vs-terminal ingestion comparison: write the corpus into each
+terminal's pts slave (found through its process tree) and time the writes.
+The slave is the fd that reaches the emulator as child output; a reopened
+/ptmx fd is a fresh pty on this kernel and a reopened slave never reaches the
+master. Usage: pty_competition.py <izar-binary> [seconds] [display]
+"""
 import os, subprocess, sys, time, tempfile, threading
 from pathlib import Path
 
 CORPUS = Path('/home/axiom/Proyectos/Aura/benchmarks/hypernova/corpus/ascii-mix.txt')
-SECS = float(os.environ.get('SECS', '8'))
-DISPLAY = os.environ.get('DISPLAY', ':58')
+SECS = float(sys.argv[2]) if len(sys.argv) > 2 else 8
+DISPLAY = sys.argv[3] if len(sys.argv) > 3 else os.environ.get("DISPLAY", ":58")
 
 
 def descendants(pid):
@@ -81,8 +83,8 @@ def run(name, argv, conf=None):
 
 
 if __name__ == '__main__':
-    root = Path(sys.argv[1])
-    run('izar', [str(root / 'izar')], conf='[window]\ncolumns=120\nlines=40\n[cursor]\nblink=false\n')
+    izar = Path(sys.argv[1]).resolve()
+    run('izar', [str(izar)], conf='[window]\ncolumns=120\nlines=40\n[cursor]\nblink=false\n')
     run('xterm', ['/usr/sbin/xterm', '-geometry', '120x40'])
     run('alacritty', ['/usr/sbin/alacritty'])
     run('wezterm', ['/usr/sbin/wezterm'])
